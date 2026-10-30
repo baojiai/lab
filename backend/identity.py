@@ -1,0 +1,118 @@
+"""从前半段视频识别编号卡片。保留未登记编号；识别和资料匹配分别记录。"""
+from collections import defaultdict
+from datetime import datetime
+import re
+import unicodedata
+import cv2
+from backend.store import connect,get_record,save,audit,now,DATA
+
+def card_candidates(lines,timestamp,width,people,devices):
+    found=[]
+    for line in lines:
+        if line['confidence']<.85:continue
+        text=unicodedata.normalize('NFKC',line['text']).upper().strip()
+        # 保留字符原样，不用O/0、J/G替换猜测编号。
+        explicit=None
+        m=re.fullmatch(r'(PERSON|STAFF|人员编号|人员|检验员|检验人员)\s*[:：]?\s*([A-Z][A-Z0-9_-]{1,29})',text)
+        if m:explicit='person';text=m[2]
+        m=re.fullmatch(r'(BALANCE|天平编号|天平|设备编号)\s*[:：]?\s*([A-Z][A-Z0-9_-]{1,29})',text)
+        if m:explicit='balance';text=m[2]
+        registered=text in people or text in devices
+        if registered:
+            if not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{1,29}',text):continue
+        elif not re.fullmatch(r'[A-Z][A-Z0-9_-]{1,29}',text) or not re.search(r'\d{2}',text):continue
+        box=line['box'];height=max(p[1] for p in box)-min(p[1] for p in box)
+        # 卡片为大字；排除常驻屏幕的ID、型号、日期和细小机身序列号。
+        if not explicit and height<width*.06:continue
+        if text in people:kind='person'
+        elif text in devices:kind='balance'
+        elif explicit:kind=explicit
+        elif re.match(r'^(JY|GY|LY|LE|OP|EMP|STAFF|PERSON)\d',text):kind='person'
+        elif re.match(r'^(F|TP|DZTP|BAL|BALANCE|EQ|SB)\d',text):kind='balance'
+        else:kind='unclassified'
+        found.append({'code':text,'kind':kind,'timestamp':timestamp,'confidence':float(line['confidence']),'box':box,'text':line['text']})
+    return found
+
+def summarize(candidates):
+    groups=defaultdict(list)
+    for c in candidates:groups[(c['kind'],c['code'])].append(c)
+    result=[]
+    for (kind,code),rows in groups.items():
+        times=sorted(set(x['timestamp'] for x in rows))
+        result.append({'kind':kind,'code':code,'frames':len(times),'confirmed_by_frames':len(times)>=2,'timestamp':times[0],'last_timestamp':times[-1],'confidence':sum(x['confidence'] for x in rows)/len(rows),'evidence':max(rows,key=lambda x:x['confidence'])})
+    return sorted(result,key=lambda x:(x['kind'],-x['frames'],x['timestamp']))
+
+def apply_identity_result(r,result,people,devices):
+    r['identity_ocr']=result
+    options=result['candidates']
+    stable=lambda kind:[c for c in options if c['kind']==kind and c['confirmed_by_frames']]
+    persons,balances=stable('person'),stable('balance')
+    person=persons[0]['code'] if len(persons)==1 else None
+    balance=balances[0]['code'] if len(balances)==1 else None
+    r['detected_operator']=person;r['detected_balance']=balance
+    warnings=[]
+    if person:
+        # 高置信度多帧结果可直接判断与登录编号一致与否；未登记编号仍保留。
+        r['identity_status']='verified' if person==r['operator'] and person in people else ('mismatch' if person!=r['operator'] else 'unknown')
+        if person not in people:warnings.append(f'识别到人员编号{person}，尚未在启用的检验人员资料中登记')
+        if person!=r['operator']:warnings.append(f'视频人员编号{person}与当前登录人员编号{r["operator"]}不一致')
+    else:
+        if not r.get('identity_confirmation'):r['identity_status']='unknown'
+        warnings.append('未取得唯一的多帧人员卡片结果，请查看候选与证据')
+    if balance:
+        mapped=devices.get(balance)
+        r['balance_verified']=mapped==r['balance']['code']
+        if mapped is None:warnings.append(f'识别到天平编号{balance}，尚未在天平资料中登记')
+        if not r['balance_verified']:warnings.append(f'视频天平编号{balance}与所选天平{r["balance"]["code"]}未匹配')
+    else:
+        if not r.get('identity_confirmation'):r['balance_verified']=False
+        warnings.append('未取得唯一的多帧天平卡片结果，请查看候选与证据')
+    manual=r.get('identity_confirmation')
+    if manual and ((person and person!=manual['person']) or (balance and balance!=manual['balance'])):
+        warnings.append('本次卡片OCR与之前人工填写的编号不同，人工核对历史已保留，请依据原画面重新核实')
+    r['identity_warnings']=warnings
+
+def scan_record_cards(ident):
+    from backend.vision import ocr
+    from backend.inference_runtime import ordered_map
+    try:
+        with connect() as con:
+            r=get_record(con,ident)
+            people={x['code'] for x in con.execute('SELECT code FROM users WHERE role="operator" AND active=1')}
+            import json
+            devices={}
+            for row in con.execute('SELECT body FROM balances'):
+                b=json.loads(row['body'])
+                if b['active']:
+                    devices[b['code']]=b['code'];devices[b['unique']]=b['code']
+        until=r['duration']/2
+        cap=cv2.VideoCapture(str(DATA/'videos'/r['video']))
+        candidates=[];samples=0
+        try:
+            # 每秒2帧覆盖整个前半段，不因找到第一个编号而提前结束。
+            def frames():
+                for n in range(max(1,int(until*2))):
+                    t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
+                    yield n,t,frame if ok else None
+            def inspect(item):
+                n,t,frame=item
+                return n,t,(ocr(frame) if frame is not None else None),(frame.shape[1] if frame is not None else 0)
+            for n,t,lines,width in ordered_map(inspect,frames()):
+                if lines is None:continue
+                samples+=1
+                candidates.extend(card_candidates(lines,t,width,people,devices))
+                if n%10==0:
+                    with connect() as con:
+                        con.execute('BEGIN IMMEDIATE');current=get_record(con,ident)
+                        current['identity_ocr'].update(progress=min(99,round(t/max(until,.1)*100)),message='正在扫描视频前半段编号卡片')
+                        save(con,current)
+        finally:cap.release()
+        result={'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':until,'sampled_frames':samples,'candidates':summarize(candidates),'completed_at':now()}
+        with connect() as con:
+            con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
+            apply_identity_result(r,result,people,devices);save(con,r)
+            audit(con,None,'OCR识别编号卡片完成',ident,{'operator':r.get('detected_operator'),'balance':r.get('detected_balance'),'warnings':r['identity_warnings']})
+    except Exception as e:
+        with connect() as con:
+            con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
+            r.setdefault('identity_ocr',{}).update(status='failed',message='编号识别失败：'+str(e));save(con,r)

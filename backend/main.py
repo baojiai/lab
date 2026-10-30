@@ -1,0 +1,606 @@
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from typing import Literal
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi.responses import FileResponse
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+import cv2
+from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify
+from backend.domain import grams, assess
+from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display
+from backend.stability_review import review_stability
+from backend.speech import available as speech_available, transcribe_record, subtitles
+from backend.identity import scan_record_cards
+
+@asynccontextmanager
+async def lifespan(app):
+    init()
+    yield
+
+app=FastAPI(title='衡准 · 电子天平校验',version='1.0.0',lifespan=lifespan,swagger_ui_parameters={'persistAuthorization':False})
+
+@app.exception_handler(ValueError)
+async def invalid_value(request, exc):
+    return JSONResponse({'detail':str(exc)},status_code=400)
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request,exc):
+    if request.url.path!='/api/register':return await request_validation_exception_handler(request,exc)
+    error=exc.errors()[0];field=error['loc'][-1] if error['loc'] else ''
+    if error['type']=='extra_forbidden':message='注册只能填写人员编号、姓名和密码，账号权限由系统分配'
+    elif field=='code':message='人员编号需为2～30位字母、数字、下划线或短横线，并以字母或数字开头'
+    elif field=='name':message='请填写1～40字的姓名'
+    elif field in ('password','confirm_password'):message='密码和确认密码均需为10～128位'
+    else:message=error['msg'].removeprefix('Value error, ')
+    # 注册验证错误不回显请求体，避免把密码带入错误响应。
+    return JSONResponse({'detail':message},status_code=422)
+
+@app.middleware('http')
+async def security_headers(request, call_next):
+    if request.method not in ('GET','HEAD','OPTIONS'):
+        origin=request.headers.get('origin')
+        if origin and origin.rstrip('/') != str(request.base_url).rstrip('/'):
+            return Response('禁止跨站操作',status_code=403)
+    response=await call_next(request)
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='same-origin'
+    response.headers['Cache-Control']='no-store' if request.url.path.startswith('/api') else 'no-cache'
+    return response
+
+def fail(message, code=400):
+    raise HTTPException(code,message)
+
+def current(request: Request):
+    token=request.cookies.get('lab_session','')
+    with connect() as con:
+        u=con.execute('SELECT u.* FROM users u JOIN sessions s ON s.code=u.code WHERE s.token=? AND s.expires>? AND u.active=1',(hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
+    if not u: fail('登录已失效，请重新登录',401)
+    return dict(u)
+
+def roles(user, *allowed):
+    if user['role'] not in allowed: fail('当前账号无此操作权限',403)
+
+def record(con, ident):
+    r=get_record(con,ident)
+    if not r: fail('记录不存在',404)
+    return r
+
+def editable(r,u):
+    roles(u,'operator')
+    if r['operator']!=u['code']: fail('只能修改本人上传的记录',403)
+    if r['status'] not in ('confirming','returned','failed'): fail('当前记录不可修改，请先由复核人员退回',409)
+    if r.get('stability_review',{}).get('status')=='running':fail('正在复查稳定取点，请等待完成后修改',409)
+
+class Login(BaseModel):
+    code: str
+    password: str
+
+class Registration(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    code:str=Field(pattern=r'^[A-Z0-9][A-Z0-9_-]{1,29}$')
+    name:str=Field(min_length=1,max_length=40)
+    password:str=Field(min_length=10,max_length=128)
+    confirm_password:str=Field(min_length=10,max_length=128)
+
+    @field_validator('code',mode='before')
+    @classmethod
+    def normalized_code(cls,value):
+        import unicodedata
+        return unicodedata.normalize('NFKC',value).strip().upper() if isinstance(value,str) else value
+
+    @field_validator('name')
+    @classmethod
+    def trimmed_name(cls,value):
+        value=value.strip()
+        if not value:raise ValueError('姓名不能为空')
+        return value
+
+    @model_validator(mode='after')
+    def passwords_match(self):
+        if self.password!=self.confirm_password:raise ValueError('两次输入的密码不一致')
+        return self
+
+_registration_attempts={}
+
+@app.post('/api/register',status_code=201)
+def register(body:Registration,request:Request):
+    address=request.client.host if request.client else ''
+    times=[t for t in _registration_attempts.get(address,[]) if t>time.time()-600]
+    if len(times)>=10:fail('注册尝试过多，请10分钟后重试',429)
+    _registration_attempts[address]=times+[time.time()]
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        if con.execute('SELECT 1 FROM users WHERE code=? COLLATE NOCASE',(body.code,)).fetchone():
+            fail('该人员编号已注册，请直接登录；忘记密码或账号停用请联系管理员',409)
+        con.execute('INSERT INTO users VALUES(?,?,?,?,?,?)',(body.code,body.name,'operator',1,password_hash(body.password),None))
+        # 注册只开放检验人员角色，不接受客户端指定权限、签名或账号状态。
+        audit(con,{'code':body.code},'新人注册检验账号',body.code,{'name':body.name,'role':'operator'})
+    return {'code':body.code,'name':body.name,'role':'operator','message':'注册成功，请使用人员编号和密码登录'}
+
+_attempts={}
+@app.post('/api/login')
+def login(body: Login, request: Request, response: Response):
+    key=(request.client.host if request.client else '',body.code.strip().upper())
+    times=[t for t in _attempts.get(key,[]) if t>time.time()-300]
+    if len(times)>=10: fail('登录尝试过多，请5分钟后重试',429)
+    with connect() as con:
+        u=con.execute('SELECT * FROM users WHERE code=? COLLATE NOCASE',(body.code.strip(),)).fetchone()
+        if not u or not u['active'] or not verify(body.password,u['password']):
+            _attempts[key]=times+[time.time()]
+            fail('账号或密码错误，或账号已停用',401)
+        _attempts.pop(key,None)
+        token=secrets.token_urlsafe(32)
+        con.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['code'],time.time()+28800))
+        audit(con,dict(u),'登录',u['code'])
+    response.set_cookie('lab_session',token,httponly=True,samesite='strict',max_age=28800,secure=os.getenv('COOKIE_SECURE')=='1')
+    return {k:u[k] for k in ('code','name','role')}
+
+@app.post('/api/logout')
+def logout(request:Request,response:Response,u=Depends(current)):
+    with connect() as con:
+        con.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(request.cookies.get('lab_session','').encode()).hexdigest(),))
+    response.delete_cookie('lab_session')
+    return {'ok':True}
+
+@app.get('/api/me')
+def me(u=Depends(current)):
+    return {k:u[k] for k in ('code','name','role')}
+
+class Password(BaseModel):
+    old: str
+    new: str=Field(min_length=10,max_length=128)
+
+@app.post('/api/password')
+def change_password(body:Password,u=Depends(current)):
+    if not verify(body.old,u['password']): fail('原密码不正确')
+    with connect() as con:
+        con.execute('UPDATE users SET password=? WHERE code=?',(password_hash(body.new),u['code']))
+        con.execute('DELETE FROM sessions WHERE code=?',(u['code'],))
+        audit(con,u,'修改密码',u['code'])
+    return {'ok':True}
+
+class Rule(BaseModel):
+    nominal:str
+    lower:str
+    upper:str
+    range:str='单量程'
+
+class Balance(BaseModel):
+    code:str=Field(pattern=r'^[A-Z0-9_-]{2,30}$')
+    unique:str=Field(min_length=1,max_length=80)
+    department:str='检验一室'
+    maximum:str
+    division:str
+    dual:bool=False
+    active:bool=True
+    weight_group:str
+    correction:str='手动触发'
+    rules:list[Rule]=Field(min_length=3,max_length=3)
+
+@app.get('/api/balances')
+def balances(u=Depends(current)):
+    with connect() as con:
+        return [json.loads(x['body']) for x in con.execute('SELECT body FROM balances ORDER BY code')]
+
+@app.put('/api/balances/{code}')
+def balance_save(code:str,body:Balance,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    if code!=body.code: fail('编号不一致')
+    noms=[]
+    for rule in body.rules:
+        n,l,h=[grams(v,'g') for v in (rule.nominal,rule.lower,rule.upper)]
+        if not 0<l<=n<=h: fail('允许范围需满足 0 < 下限 ≤ 标称值 ≤ 上限')
+        noms.append(n)
+    if len(set(noms))!=3: fail('三个砝码标称值不能重复')
+    with connect() as con:
+        con.execute('INSERT OR REPLACE INTO balances VALUES(?,?)',(code,body.model_dump_json()))
+        audit(con,u,'维护天平规则',code,body.model_dump())
+    return body
+
+@app.get('/api/users')
+def users(u=Depends(current)):
+    roles(u,'admin','reviewer')
+    with connect() as con:
+        return [dict(x) for x in con.execute('SELECT code,name,role,active,signature IS NOT NULL AS has_signature FROM users')]
+
+class UserInput(BaseModel):
+    code:str=Field(pattern=r'^[A-Za-z0-9_-]{2,30}$')
+    name:str=Field(min_length=1,max_length=40)
+    role:Literal['operator','reviewer','admin']
+    active:bool=True
+    password:str|None=Field(default=None,min_length=10,max_length=128)
+
+@app.put('/api/users/{code}')
+def user_save(code:str,body:UserInput,u=Depends(current)):
+    roles(u,'admin')
+    if code!=body.code: fail('账号不一致')
+    if code==u['code'] and (not body.active or body.role!='admin'): fail('不能停用或降低自身管理员权限')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        duplicate=con.execute('SELECT code FROM users WHERE code=? COLLATE NOCASE',(code,)).fetchone()
+        if duplicate and duplicate['code']!=code:fail('该人员编号已存在，大小写不同仍视为同一编号',409)
+        old=con.execute('SELECT * FROM users WHERE code=?',(code,)).fetchone()
+        if not old and not body.password: fail('新账号需设置至少10位初始密码')
+        con.execute('INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?)',(code,body.name,body.role,int(body.active),password_hash(body.password) if body.password else old['password'],old['signature'] if old else None))
+        con.execute('DELETE FROM sessions WHERE code=?',(code,))
+        audit(con,u,'维护人员',code,{'role':body.role,'active':body.active})
+    return {'ok':True}
+
+@app.post('/api/users/{code}/signature')
+async def signature(code:str,file:UploadFile=File(...),u=Depends(current)):
+    roles(u,'admin')
+    content=await file.read(2*1024*1024+1)
+    if len(content)>2*1024*1024: fail('签名图片不能超过2MB')
+    from PIL import Image
+    try:
+        im=Image.open(io.BytesIO(content)); im.load()
+        if im.width*im.height>4000000: fail('签名尺寸过大')
+        im.thumbnail((800,300))
+        name=secrets.token_hex(16)+'.png'
+        im.convert('RGBA').save(DATA/'signatures'/name)
+    except (OSError,ValueError): fail('请选择有效的PNG或JPEG签名图片')
+    with connect() as con:
+        target=con.execute('SELECT role FROM users WHERE code=?',(code,)).fetchone()
+        if not target or target['role']!='reviewer': fail('只能为复核人员绑定签名')
+        con.execute('UPDATE users SET signature=? WHERE code=?',(name,code))
+        audit(con,u,'绑定电子签名',code)
+    return {'ok':True}
+
+@app.get('/api/signature-preview')
+def signature_preview(u=Depends(current)):
+    roles(u,'reviewer')
+    if not u['signature']: fail('尚未绑定电子签名',404)
+    return FileResponse(DATA/'signatures'/u['signature'])
+
+@app.get('/api/records')
+def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',u=Depends(current)):
+    with connect() as con:
+        rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid DESC')]
+    return [r for r in rows if (not balance or r['balance']['code']==balance) and (not operator or operator.lower() in (r['operator']+r['operator_name']).lower()) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not status or r['status']==status) and (not conclusion or r['conclusion']==conclusion)]
+
+@app.get('/api/records/{ident}')
+def detail(ident:str,u=Depends(current)):
+    with connect() as con:
+        r=record(con,ident)
+        r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
+    return r
+
+@app.post('/api/records')
+async def upload(balance:str=Form(...),captured_at:str=Form(''),date_reason:str=Form(''),file:UploadFile=File(...),u=Depends(current)):
+    roles(u,'operator')
+    if not file.filename.lower().endswith('.mp4'): fail('仅支持 MP4 视频')
+    if captured_at:
+        try: datetime.fromisoformat(captured_at)
+        except ValueError: fail('拍摄日期格式错误')
+        if not date_reason.strip(): fail('请说明人工确认拍摄日期的依据')
+    with connect() as con:
+        b=con.execute('SELECT body FROM balances WHERE code=?',(balance,)).fetchone()
+        if not b: fail('天平不存在')
+        b=json.loads(b['body'])
+        if not b['active']: fail('天平已停用')
+    ident=secrets.token_hex(8); name=ident+'.mp4'; path=DATA/'videos'/name
+    sha=hashlib.sha256(); size=0
+    try:
+        with path.open('wb') as out:
+            while chunk:=await file.read(1024*1024):
+                size+=len(chunk)
+                if size>2*1024**3: fail('视频不能超过2GB',413)
+                sha.update(chunk); out.write(chunk)
+        cap=cv2.VideoCapture(str(path))
+        fps=cap.get(cv2.CAP_PROP_FPS); count=cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        ok,_=cap.read(); cap.release()
+        if not ok or fps<=0 or count/fps>7200: fail('无法读取视频，请转换为H.264 MP4，且时长不超过2小时')
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    with connect() as con:
+        template_row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
+        template=json.loads(template_row['body']) if template_row else DEFAULT_TEMPLATE.copy()
+    r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],balance=b,template=template,status='confirming',stage='视频已保存，请框选显示区域后开始分析',progress=0,roi=None,identity_status='unknown',balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
+    with connect() as con:
+        r['date_confirmed']=bool(captured_at)
+        save(con,r); audit(con,u,'上传视频并确认拍摄日期',ident,{'date':captured_at,'reason':date_reason,'sha256':r['sha256']})
+    return r
+
+class AnalyzeInput(BaseModel):
+    roi:list[float]|None=None
+
+def validate_roi(roi):
+    if roi and (len(roi)!=4 or not all(0<=v<=1 for v in roi) or not roi[0]<roi[2] or not roi[1]<roi[3]):fail('显示区域坐标无效')
+
+class PreviewInput(BaseModel):
+    roi:list[float]=Field(min_length=4,max_length=4)
+    timestamp:float=Field(ge=0)
+
+@app.post('/api/records/{ident}/ocr-preview')
+def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
+    validate_roi(body.roi)
+    with connect() as con:r=record(con,ident)
+    if body.timestamp>=r['duration']:fail('时间超出视频范围')
+    return preview_reading(DATA/'videos'/r['video'],body.timestamp,body.roi)
+
+@app.post('/api/records/{ident}/analyze')
+def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(current)):
+    validate_roi(body.roi)
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后开始示值分析')
+        if r['readings'] and r.get('analyzed_at'): fail('已有分析结果，请新建记录以保留原始识别值',409)
+        if r.get('analyzed_at'):
+            r.setdefault('analysis_history',[]).append({k:r.get(k) for k in ('analyzed_at','roi','cards','candidates','readings','ocr_diagnostics','ocr_warnings','stage')})
+        r.update(status='analyzing',roi=body.roi,progress=0,stage='等待本地识别',analyzed_at=now())
+        save(con,r); audit(con,u,'开始分析',ident,body.model_dump())
+    tasks.add_task(analyze,ident)
+    return {'ok':True}
+
+@app.get('/api/records/{ident}/video')
+def video(ident:str,u=Depends(current)):
+    with connect() as con: r=record(con,ident)
+    return FileResponse(DATA/'videos'/r['video'],media_type='video/mp4')
+
+@app.get('/api/records/{ident}/frame')
+def frame(ident:str,t:float=0,u=Depends(current)):
+    with connect() as con: r=record(con,ident)
+    if not 0<=t<r['duration']: fail('时间超出视频范围')
+    image=frame_at(DATA/'videos'/r['video'],t)
+    ok,buf=cv2.imencode('.jpg',image)
+    return Response(buf.tobytes(),media_type='image/jpeg')
+
+class EvidenceInput(BaseModel):
+    timestamp:float=Field(ge=0)
+    reason:str=Field(min_length=3,max_length=500)
+
+@app.post('/api/records/{ident}/evidence')
+def evidence(ident:str,body:EvidenceInput,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        if body.timestamp>=r['duration']: fail('时间超出视频范围')
+        image=frame_at(DATA/'videos'/r['video'],body.timestamp)
+        cid=secrets.token_hex(6)
+        cv2.imencode('.jpg',image)[1].tofile(str(DATA/'evidence'/f'{ident}-{cid}.jpg'))
+        lines=ocr(crop(image,r['roi']) if r.get('roi') else image)
+        c=dict(id=cid,timestamp=body.timestamp,source='人工定位原视频证据',reason=body.reason,lines=lines)
+        r['candidates'].append(c); save(con,r); audit(con,u,'定位视频证据',ident,c)
+    return c
+
+class IdentityInput(EvidenceInput):
+    person:str
+    balance:str
+
+@app.post('/api/records/{ident}/identity')
+def identity(ident:str,body:IdentityInput,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后核对')
+        if body.timestamp>=r['duration']/2: fail('请定位视频前半段的编号卡片')
+        frame_at(DATA/'videos'/r['video'],body.timestamp)
+        if not con.execute('SELECT 1 FROM users WHERE code=? AND role="operator"',(body.person,)).fetchone(): fail('人员编号不存在')
+        if body.balance!=r['balance']['code']: fail('视频天平编号与上传时所选不一致，请重新上传到正确天平')
+        old={'identity_status':r['identity_status'],'detected_operator':r.get('detected_operator')}
+        r.update(identity_status='verified' if body.person==r['operator'] else 'mismatch',balance_verified=True,identity_confirmation=body.model_dump())
+        save(con,r); audit(con,u,'依据视频核对编号',ident,{'before':old,'after':body.model_dump()})
+    return r
+
+@app.post('/api/records/{ident}/identity-ocr')
+def start_identity_ocr(ident:str,tasks:BackgroundTasks,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片正在识别，请等待完成',409)
+        if r.get('identity_ocr'):r.setdefault('identity_ocr_history',[]).append(r['identity_ocr'])
+        r['identity_ocr']={'status':'running','progress':0,'message':'准备扫描视频前半段的人员与天平卡片','started_at':now()}
+        save(con,r);audit(con,u,'开始OCR识别编号卡片',ident)
+    tasks.add_task(scan_record_cards,ident)
+    return {'ok':True}
+
+class ReadingInput(BaseModel):
+    rule_index:int=Field(ge=0,le=2)
+    repeat:int=Field(ge=1,le=3)
+    candidate_id:str
+    value:str
+    unit:Literal['g','mg']
+    evidence_confirmed:bool
+    range_confirmed:bool=False
+    reason:str=Field(min_length=3,max_length=500)
+    instrument_stability_confirmed:bool=False
+
+@app.put('/api/records/{ident}/reading')
+def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
+    try: val=grams(body.value,body.unit)
+    except ValueError as e: fail(str(e))
+    if val==0: fail('空载零值不能作为称量结果')
+    if not body.evidence_confirmed: fail('请先播放证据并确认本次称量实际存在')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
+        if not c: fail('必须先定位原视频证据，不能直接补造读数')
+        stability=c.get('stability_evidence',{})
+        if stability.get('status')!='verified':
+            if not body.instrument_stability_confirmed:fail('请确认左上方圆圈已消失，且示值连续稳定至少2秒')
+            unknown=False
+            for offset in (-2,-1.5,-1,-.5,0):
+                t=c['timestamp']+offset
+                if t<0:fail('证据时间不足2秒，请选择稳定后的画面')
+                f=frame_at(DATA/'videos'/r['video'],t);result=read_display(crop(f,r['roi']) if r.get('roi') else f)
+                if result['indicator']['status']=='present':fail('证据窗口内仍存在不稳定圆圈，请等待圆圈消失后连续稳定2秒，再定位证据')
+                unknown |= result['indicator']['status']=='unknown'
+            stability={'mode':'circle_absent','status':'operator_confirmed' if unknown else 'verified','window_start':c['timestamp']-2,'window_end':c['timestamp'],'window_seconds':2,'confirmed_by':u['code'],'reason':body.reason}
+        old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
+        if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
+        if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
+        updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,confirmed=True,evidence_confirmed=True,range_confirmed=body.range_confirmed if r['balance']['dual'] else True)
+        if old: r['readings'].remove(old)
+        r['readings'].append(updated); save(con,r)
+        audit(con,u,'确认或修正示值',ident,{'before':old,'after':updated,'reason':body.reason})
+    return r
+
+@app.post('/api/records/{ident}/stability-review')
+def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        if not r.get('roi') or not r['readings']:fail('需要已有显示区域和称量候选才能复查稳定取点')
+        r['stability_review']={'status':'running','progress':0,'message':'正在复查左上方圆圈及连续稳定窗口'}
+        save(con,r);audit(con,u,'开始按圆圈规则复查取点',ident)
+    tasks.add_task(review_stability,ident)
+    return {'ok':True}
+
+class Notes(BaseModel):
+    notes:str=Field(max_length=2000)
+    clean:bool
+    level:bool
+    internal:Literal['是','否','NA','未确认']
+
+@app.put('/api/records/{ident}/notes')
+def notes(ident:str,body:Notes,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
+        r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
+        save(con,r); audit(con,u,'确认仪器状态与备注',ident,body.model_dump())
+    return r
+
+@app.post('/api/records/{ident}/submit')
+def submit(ident:str,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        if r.get('speech',{}).get('status')=='running': fail('语音仍在转写，请等待完成后提交')
+        if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后提交')
+        if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请先根据语音或原视频信息确认拍摄日期时间')
+        if r['identity_status']=='mismatch': fail('视频中的操作人员与当前登录人员不一致，不生成正式记录')
+        if r['identity_status']!='verified' or not r['balance_verified']: fail('请先完成开头人员和天平编号核对')
+        r['status']='pending'; save(con,r); audit(con,u,'提交复核',ident,{'conclusion':r['conclusion']})
+    return r
+
+class Review(BaseModel):
+    action:Literal['return','confirm']
+    conclusion:Literal['校验有效','天平异常','过程无效']
+    opinion:str=Field(min_length=3,max_length=1000)
+
+@app.post('/api/records/{ident}/review')
+def review(ident:str,body:Review,u=Depends(current)):
+    roles(u,'reviewer')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident)
+        if r['status']!='pending': fail('仅待复核记录可执行此操作',409)
+        if r['operator']==u['code']: fail('不能复核本人记录',403)
+        if body.action=='return': r['status']='returned'
+        else:
+            calculated=assess(r)
+            if body.conclusion!=calculated: fail('最终结论须与证据完整性及逐次判定一致：'+calculated)
+            if not u['signature']: fail('请由管理员绑定复核签名后再确认')
+            r['status']='reviewed'
+            r['review']=dict(reviewer=u['code'],name=u['name'],at=now(),opinion=body.opinion,conclusion=calculated,signature=u['signature'])
+        save(con,r); audit(con,u,'退回修改' if body.action=='return' else '复核确认并锁定',ident,body.model_dump())
+    return r
+
+@app.get('/api/audit')
+def audit_list(u=Depends(current)):
+    roles(u,'admin','reviewer')
+    with connect() as con: return [dict(x) for x in con.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
+
+@app.get('/api/health')
+def health(u=Depends(current)):
+    import importlib.util
+    return {'ocr':bool(importlib.util.find_spec('rapidocr_onnxruntime')),'yolo':bool(os.getenv('YOLO_ONNX_PATH')),'speech':speech_available(),'offline':True}
+
+@app.post('/api/records/{ident}/speech')
+def start_speech(ident:str,tasks:BackgroundTasks,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        if r.get('speech',{}).get('status')=='running':fail('语音正在识别，请等待完成',409)
+        if not speech_available():fail('本地语音模型尚未准备好，请联系部署人员配置模型，或手动确认日期',503)
+        if r.get('speech'):r.setdefault('speech_history',[]).append(r['speech'])
+        r['speech']={'status':'running','progress':0,'message':'正在载入本地语音模型','started_at':now()}
+        save(con,r);audit(con,u,'开始本地语音转写',ident)
+    tasks.add_task(transcribe_record,ident)
+    return {'ok':True}
+
+@app.get('/api/records/{ident}/subtitles')
+def get_subtitles(ident:str,format:Literal['vtt','srt']='vtt',u=Depends(current)):
+    with connect() as con:r=record(con,ident)
+    speech=r.get('speech',{})
+    if speech.get('status')!='completed':fail('字幕尚未生成',404)
+    return Response(subtitles(speech['segments'],format),media_type='text/vtt' if format=='vtt' else 'text/plain',headers={'Content-Disposition':f'attachment; filename="{ident}.{format}"'})
+
+class DateConfirmation(BaseModel):
+    captured_at:str
+    reason:str=Field(min_length=3,max_length=500)
+    candidate_id:str|None=None
+    reference:Literal['video_start','utterance']='video_start'
+
+@app.put('/api/records/{ident}/date')
+def confirm_date(ident:str,body:DateConfirmation,u=Depends(current)):
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?',body.captured_at):fail('请输入完整年月日和时分，不可只填日期')
+    try:
+        dt=datetime.fromisoformat(body.captured_at)
+        if not 1900<=dt.year<=2099:fail('年份应在1900至2099之间')
+    except ValueError:fail('请输入完整日期和时分')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        if r.get('speech',{}).get('status')=='running':fail('语音仍在转写，请等待完成后确认日期')
+        candidate=None
+        if body.candidate_id:
+            candidate=next((c for c in r.get('speech',{}).get('candidates',[]) if c['id']==body.candidate_id),None)
+            if not candidate:fail('语音日期候选不存在，请刷新后重试')
+        if body.reference=='utterance':
+            if not candidate:fail('选择说话时刻需要关联语音证据')
+            dt-=timedelta(seconds=candidate['timestamp'])
+        before={'captured_at':r['captured_at'],'date_reason':r.get('date_reason')}
+        r.update(captured_at=dt.isoformat(timespec='seconds'),date_confirmed=True,date_reason=body.reason,date_evidence={'source':'speech' if candidate else 'manual','candidate':candidate,'reference':body.reference,'entered_time':body.captured_at,'precision':'minute','confirmed_by':u['code'],'confirmed_at':now()})
+        save(con,r);audit(con,u,'确认校验拍摄时间',ident,{'before':before,'after':r['captured_at'],'evidence':r['date_evidence'],'reason':body.reason})
+    return r
+
+DEFAULT_TEMPLATE={'title':'电子天平日常校验记录表','footer':'注：出现异常时应在备注栏准确记录，必要时及时报修。','version':1}
+
+class TemplateInput(BaseModel):
+    title:str=Field(min_length=1,max_length=80)
+    footer:str=Field(max_length=500)
+
+@app.get('/api/template')
+def template_read(u=Depends(current)):
+    roles(u,'admin','reviewer')
+    with connect() as con:
+        row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
+    return json.loads(row['body']) if row else DEFAULT_TEMPLATE
+
+@app.put('/api/template')
+def template_save(body:TemplateInput,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
+        version=json.loads(row['body'])['version']+1 if row else 2
+        out={**body.model_dump(),'version':version}
+        con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template',json.dumps(out,ensure_ascii=False)))
+        audit(con,u,'发布报告模板',str(version),out)
+    return out
+
+from backend.reports import generate_report
+
+@app.get('/api/reports')
+def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,u=Depends(current)):
+    roles(u,'reviewer','admin')
+    with connect() as con:
+        rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
+        rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
+        if record_id: rows=[r for r in rows if r['id']==record_id]
+        bs=[json.loads(x['body']) for x in con.execute('SELECT body FROM balances')]
+        if balance: bs=[b for b in bs if b['code']==balance]
+        if kind!='inventory' and not rows: fail('所选范围内没有已复核记录')
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind}
+        path=generate_report(kind,rows,bs)
+        audit(con,u,'导出PDF',kind,{'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows]})
+    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=path.name)
+
+app.mount('/',StaticFiles(directory=ROOT/'frontend',html=True),name='frontend')

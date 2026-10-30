@@ -1,0 +1,397 @@
+import os
+from pathlib import Path
+import copy
+import io
+import tempfile
+test_root=Path(__file__).resolve().parent.parent/'tmp'
+test_root.mkdir(exist_ok=True)
+os.environ['BALANCE_DATA']=tempfile.mkdtemp(prefix='balance-test-',dir=test_root)
+os.environ['BALANCE_INITIAL_PASSWORD']='TestPassword123!'
+from fastapi.testclient import TestClient
+from backend.main import app
+from backend.store import connect, save, DATA
+from backend.domain import grams, parse_reading, assess, StableCollector
+from backend.vision import reading_from_lines
+from PIL import Image
+import pytest
+
+def login(client,code):
+    assert client.post('/api/login',json={'code':code,'password':'TestPassword123!'}).status_code==200
+
+def test_decimal_and_stability():
+    assert grams('200042.4','mg')==grams('200.0424','g')
+    assert parse_reading('200.01 mg')==('200.01','mg')
+    with pytest.raises(ValueError): grams('NaN','g')
+    c=StableCollector()
+    assert all(c.feed(t,('0.000','g'),1) is None for t in [0,.5,1,1.5,2])
+    result=[c.feed(t,('200.0000','g'),1) for t in [3,3.5,4,4.5,5,5.5,6]]
+    assert sum(x is not None for x in result)==1
+    assert c.feed(7,None) is None
+    assert c.feed(7.5,('200','g'),1) is None
+    c.feed(8,('0','g'),1)
+    result=[c.feed(t,('200','g'),1) for t in [8.5,9,9.5,10,10.5]]
+    assert result[-1] is not None
+    c=StableCollector(zero_tolerance='.0002')
+    assert c.feed(1,('0.0001','g'),1) is None
+    result=[c.feed(t,('200.0424','g'),1) for t in [2,2.5,3,3.5,4]]
+    assert result[-1] is not None
+
+def test_separate_unit_boxes():
+    lines=[{'text':'200.0424','confidence':.99,'box':[[0,0],[100,0],[100,25],[0,25]]},{'text':'g','confidence':.98,'box':[[115,0],[130,0],[130,25],[115,25]]}]
+    assert reading_from_lines(lines)==(('200.0424','g'),.98)
+
+def make_record(balance,ident='test1'):
+    rows=[]
+    for i,rule in enumerate(balance['rules']):
+        for j in range(1,4):
+            v=rule['nominal']
+            rows.append(dict(rule_index=i,repeat=j,candidate_id=f'{i}-{j}',value=v,unit='g',timestamp=i*30+j*5,original={'value':v,'unit':'g'},confirmed=True,evidence_confirmed=True,range_confirmed=True))
+    return dict(id=ident,status='confirming',identity_status='verified',balance_verified=True,operator='LY001',operator_name='李一',balance=balance,readings=rows,candidates=[dict(id=x['candidate_id'],timestamp=x['timestamp'],value=x['value'],unit=x['unit']) for x in rows],captured_at='2026-10-30T09:00',sha256='ab'*32,notes='无',checks={'clean':True,'level':True,'internal':'是'},review=None,duration=200,video='test.mp4',filename='test.mp4',size=100)
+
+def test_workflow_permissions_lock_and_reports():
+    with TestClient(app) as c:
+        assert c.get('/api/records').status_code==401
+        login(c,'LY001')
+        assert c.put('/api/balances/TP001',json={}).status_code in (403,422)
+        balance=c.get('/api/balances').json()[0]
+        r=make_record(balance)
+        assert assess(r)=='校验有效'
+        boundary=copy.deepcopy(r); boundary['readings'][0]['value']=balance['rules'][0]['upper']; assert assess(boundary)=='校验有效'
+        boundary['readings'][0]['value']=str(float(balance['rules'][0]['upper'])+.00001); assert assess(boundary)=='天平异常'
+        missing=copy.deepcopy(r);missing['readings'].pop();assert assess(missing)=='过程无效'
+        mismatch=copy.deepcopy(r);mismatch['identity_status']='mismatch';assert assess(mismatch)=='身份不一致'
+        with connect() as con: save(con,r)
+        invalid={'rule_index':0,'repeat':1,'candidate_id':'nonexistent','value':'200','unit':'g','evidence_confirmed':True,'reason':'测试无证据修改'}
+        assert c.put('/api/records/test1/reading',json=invalid).status_code==400
+        assert c.post('/api/records/test1/submit').status_code==200
+        assert c.put('/api/records/test1/notes',json={'notes':'篡改','clean':True,'level':True,'internal':'是'}).status_code==409
+        assert c.post('/api/records/test1/review',json={'action':'confirm','opinion':'已核对证据','conclusion':'校验有效'}).status_code==403
+        login(c,'QY001')
+        assert c.post('/api/records/test1/review',json={'action':'return','opinion':'请核对第二次示值','conclusion':'校验有效'}).status_code==200
+        login(c,'LY001'); assert c.post('/api/records/test1/submit').status_code==200
+        login(c,'admin')
+        image=Image.new('RGB',(200,60),'white');buf=io.BytesIO();image.save(buf,format='PNG')
+        assert c.post('/api/users/QY001/signature',files={'file':('signature.png',buf.getvalue(),'image/png')}).status_code==200
+        login(c,'QY001')
+        review={'action':'confirm','opinion':'已核对九次称量和视频证据','conclusion':'天平异常'}
+        assert c.post('/api/records/test1/review',json=review).status_code==400
+        review['conclusion']='校验有效'
+        assert c.post('/api/records/test1/review',json=review).status_code==200
+        assert c.post('/api/records/test1/review',json=review).status_code==409
+        for kind in ('daily','range','inventory'):
+            res=c.get('/api/reports?kind='+kind)
+            assert res.status_code==200,res.text
+            assert res.content.startswith(b'%PDF')
+            from pypdf import PdfReader
+            reader=PdfReader(io.BytesIO(res.content)); text=''.join(p.extract_text() for p in reader.pages)
+            assert '电子天平' in text
+            if kind!='inventory': assert '2026-10-30' in text
+        login(c,'LY001')
+        assert c.get('/api/signature-preview').status_code==403
+        assert c.get('/api/reports').status_code==403
+        assert c.put('/api/records/test1/notes',json={'notes':'篡改','clean':True,'level':True,'internal':'是'}).status_code==409
+        detail=c.get('/api/records/test1').json()
+        assert detail['readings'][0]['original']['value']=='200'
+        assert any(x['action']=='退回修改' for x in detail['audit'])
+
+def test_identity_and_evidence_guards():
+    with TestClient(app) as c:
+        login(c,'LY001'); b=c.get('/api/balances').json()[0]
+        r=make_record(b,'mismatch');r['identity_status']='mismatch'
+        with connect() as con:save(con,r)
+        assert c.post('/api/records/mismatch/submit').status_code==400
+        login(c,'LE002')
+        assert c.post('/api/records/mismatch/submit').status_code==403
+        assert c.post('/api/logout').status_code==200
+        assert c.get('/api/me').status_code==401
+
+def test_real_mp4_upload_and_seek():
+    import cv2
+    import numpy as np
+    video=DATA/'input-test.mp4'
+    writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),10,(320,240))
+    for n in range(30):
+        f=np.full((240,320,3),240,dtype=np.uint8)
+        cv2.putText(f,'200.0000 g',(20,120),cv2.FONT_HERSHEY_SIMPLEX,.6,(0,0,0),2)
+        writer.write(f)
+    writer.release()
+    content=video.read_bytes()
+    with TestClient(app) as c:
+        login(c,'LY001')
+        fields={'balance':'TP001','captured_at':'2026-10-30T10:00','date_reason':'核对原视频信息'}
+        invalid=c.post('/api/records',data=fields,files={'file':('bad.mp4',b'not video','video/mp4')})
+        assert invalid.status_code==400
+        res=c.post('/api/records',data=fields,files={'file':('actual.mp4',content,'video/mp4')})
+        assert res.status_code==200,res.text
+        r=res.json();ident=r['id']
+        import hashlib
+        assert r['sha256']==hashlib.sha256(content).hexdigest()
+        assert 2.5<r['duration']<3.5
+        assert c.get(f'/api/records/{ident}/frame?t=1').headers['content-type']=='image/jpeg'
+        assert c.get(f'/api/records/{ident}/frame?t=999').status_code==400
+        stream=c.get(f'/api/records/{ident}/video',headers={'Range':'bytes=0-99'})
+        assert stream.status_code==206 and len(stream.content)==100
+        unknown=c.post(f'/api/records/{ident}/submit')
+        assert unknown.status_code==400
+        login(c,'LE002')
+        assert c.post(f'/api/records/{ident}/analyze',json={'roi':[0,0,1,1]}).status_code==403
+
+def test_spoken_date_parsing_and_subtitles():
+    from backend.speech import extract_dates,subtitles
+    def seg(text,start=2,end=8):return {'text':text,'start':start,'end':end}
+    rows=extract_dates([seg('今天是二零二六年九月十日，下午三点四十五分，开始校验。')])
+    assert rows[0]['datetime']=='2026-09-10T15:45'
+    assert extract_dates([seg('2026年9月10日')])[0]['datetime'] is None
+    assert extract_dates([seg('2026年2月30日上午9点30分')])==[]
+    assert extract_dates([seg('9月10日今天下午3点')])==[]
+    assert extract_dates([seg('2026年9月10日，25点70分')])[0]['datetime'] is None
+    rows=extract_dates([seg('2026年9月10日',2,5),seg('上午九点半',6,10)])
+    assert rows[0]['datetime']=='2026-09-10T09:30'
+    assert rows[0]['timestamp']==2
+    assert '00:00:02,000 --> 00:00:08,000' in subtitles([seg('测试<字幕>')],'srt')
+    assert '&lt;字幕&gt;' in subtitles([seg('测试<字幕>')],'vtt')
+
+def test_date_confirmation_and_speech_api(monkeypatch):
+    from backend.speech import extract_dates
+    import backend.main as main
+    def fake_transcribe(ident):
+        with connect() as con:
+            from backend.store import get_record
+            r=get_record(con,ident);segments=[{'start':12,'end':18,'text':'2026年9月10日上午9点30分'}]
+            r['speech']={'status':'completed','segments':segments,'candidates':extract_dates(segments)};save(con,r)
+    monkeypatch.setattr(main,'speech_available',lambda:True)
+    monkeypatch.setattr(main,'transcribe_record',fake_transcribe)
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b,'speech-date');r['captured_at']='';r['date_confirmed']=False
+        with connect() as con:save(con,r)
+        assert c.post('/api/records/speech-date/submit').status_code==400
+        assert c.post('/api/records/speech-date/speech').status_code==200
+        r=c.get('/api/records/speech-date').json();candidate=r['speech']['candidates'][0]
+        assert c.get('/api/records/speech-date/subtitles?format=srt').status_code==200
+        assert c.get('/api/records/speech-date/subtitles?format=vtt').text.startswith('WEBVTT')
+        body={'captured_at':'2026-09-10','reason':'回听确认日期','candidate_id':candidate['id']}
+        assert c.put('/api/records/speech-date/date',json=body).status_code==400
+        body.update(captured_at='2026-09-10T09:30',reference='utterance')
+        response=c.put('/api/records/speech-date/date',json=body)
+        assert response.status_code==200,response.text
+        assert response.json()['captured_at']=='2026-09-10T09:29:48'
+        assert response.json()['date_evidence']['source']=='speech'
+        login(c,'LE002')
+        assert c.put('/api/records/speech-date/date',json=body).status_code==403
+        login(c,'LY001');assert c.post('/api/records/speech-date/submit').status_code==200
+        assert c.put('/api/records/speech-date/date',json=body).status_code==409
+
+def test_real_sample_roi_contains_all_digits_and_unit():
+    from backend.vision import preview_reading
+    source=Path(__file__).resolve().parent.parent/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    if not source.exists():pytest.skip('客户示例视频未提供')
+    bad=preview_reading(source,39,[.2916235689,.6747652044,.6804550256,.7592008766])
+    assert bad['reading'] is None
+    assert bad['warnings']
+    good=preview_reading(source,39,[.1,.65,.9,.8])
+    assert good['reading']=={'value':'200.0009','unit':'g'}
+    assert good['confidence']>=.8
+
+def test_saved_instrument_checks_do_not_confirm_identity():
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b,'checks-only');r.update(identity_status='unknown',balance_verified=False,checks={'clean':False,'level':False,'internal':'未确认'})
+        with connect() as con:save(con,r)
+        response=c.put('/api/records/checks-only/notes',json={'notes':'已核对仪器状态','clean':True,'level':True,'internal':'是'})
+        assert response.status_code==200
+        r=c.get('/api/records/checks-only').json()
+        assert r['checks']=={'clean':True,'level':True,'internal':'是'}
+        assert r['checks_confirmation']['by']=='LY001'
+        assert r['checks_confirmation']['at']
+        assert r['identity_status']=='unknown' and not r['balance_verified']
+        assert c.post('/api/records/checks-only/submit').status_code==400
+
+def test_card_ocr_keeps_unregistered_codes_and_checks_match():
+    from backend.identity import card_candidates,summarize,apply_identity_result
+    def line(code,height=70,conf=.99):return {'text':code,'confidence':conf,'box':[[100,400],[300,400],[300,400+height],[100,400+height]]}
+    people={'LY001'};devices={'TP001':'TP001'}
+    hits=[]
+    for t in (18,18.5,19):hits+=card_candidates([line('JY001'),line('ID1',15),line('DZTP170911C',25)],t,544,people,devices)
+    for t in (11,11.5,12):hits+=card_candidates([line('F001')],t,544,people,devices)
+    options=summarize(hits)
+    assert {x['code'] for x in options}=={'JY001','F001'}
+    assert all(x['confirmed_by_frames'] for x in options)
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b)
+    original=copy.deepcopy(r['readings'])
+    apply_identity_result(r,{'status':'completed','candidates':options},people,devices)
+    assert r['detected_operator']=='JY001' and r['detected_balance']=='F001'
+    assert r['identity_status']=='mismatch' and not r['balance_verified']
+    assert any('尚未' in w for w in r['identity_warnings'])
+    assert r['readings']==original
+    good=[]
+    for t in (40,40.5):good+=card_candidates([line('LY001'),line('TP001')],t,544,people,devices)
+    apply_identity_result(r,{'candidates':summarize(good)},people,devices)
+    assert r['identity_status']=='verified' and r['balance_verified']
+    conflict=good+card_candidates([line('JY002')],50,544,people,devices)+card_candidates([line('JY002')],50.5,544,people,devices)
+    r.pop('identity_confirmation',None)
+    apply_identity_result(r,{'candidates':summarize(conflict)},people,devices)
+    assert r['detected_operator'] is None and r['identity_status']=='unknown'
+
+def test_independent_card_scan_preserves_readings_and_permissions(monkeypatch):
+    import backend.main as main
+    from backend.identity import apply_identity_result
+    def fake_scan(ident):
+        with connect() as con:
+            from backend.store import get_record
+            r=get_record(con,ident)
+            options=[{'kind':'person','code':'LY001','confirmed_by_frames':True,'frames':3,'timestamp':45}, {'kind':'balance','code':'TP001','confirmed_by_frames':True,'frames':3,'timestamp':40}]
+            apply_identity_result(r,{'status':'completed','candidates':options},{'LY001'},{'TP001':'TP001'});save(con,r)
+    monkeypatch.setattr(main,'scan_record_cards',fake_scan)
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b,'id-scan');r.update(identity_status='unknown',balance_verified=False)
+        before=copy.deepcopy(r['readings'])
+        with connect() as con:save(con,r)
+        assert c.post('/api/records/id-scan/identity-ocr').status_code==200
+        r=c.get('/api/records/id-scan').json()
+        assert r['detected_operator']=='LY001' and r['detected_balance']=='TP001'
+        assert r['identity_status']=='verified' and r['balance_verified']
+        assert r['readings']==before
+        login(c,'LE002');assert c.post('/api/records/id-scan/identity-ocr').status_code==403
+        with connect() as con:r['status']='reviewed';save(con,r)
+        login(c,'LY001');assert c.post('/api/records/id-scan/identity-ocr').status_code==409
+
+def test_registration_login_ocr_matching_and_duplicate_protection():
+    from backend.store import verify
+    from backend.identity import card_candidates,summarize,apply_identity_result
+    with TestClient(app) as c:
+        body={'code':'  jy009  ','name':' 新检验员 ','password':'NewStaffPass123!','confirm_password':'NewStaffPass123!'}
+        response=c.post('/api/register',json=body)
+        assert response.status_code==201,response.text
+        assert response.json()['code']=='JY009' and response.json()['role']=='operator'
+        assert 'password' not in response.text
+        with connect() as con:
+            u=dict(con.execute('SELECT * FROM users WHERE code="JY009"').fetchone())
+            assert u['name']=='新检验员' and u['active']==1 and u['signature'] is None
+            assert u['password']!=body['password'] and verify(body['password'],u['password'])
+            assert con.execute('SELECT 1 FROM audit WHERE action="新人注册检验账号" AND actor="JY009"').fetchone()
+        assert c.post('/api/register',json={**body,'code':'JY009'}).status_code==409
+        assert c.post('/api/register',json={**body,'code':'ADMIN'}).status_code==409
+        assert c.post('/api/login',json={'code':'jy009','password':body['password']}).status_code==200
+        assert c.get('/api/me').json()['code']=='JY009'
+        assert c.get('/api/users').status_code==403
+        assert c.get('/api/reports').status_code==403
+        b=c.get('/api/balances').json()[0]
+        r=make_record(b);r.update(operator='JY009',operator_name='新检验员')
+        lines=[{'text':'JY009','confidence':.99,'box':[[10,10],[200,10],[200,80],[10,80]]}]
+        hits=card_candidates(lines,18,544,{'JY009'},{})+card_candidates(lines,18.5,544,{'JY009'},{})
+        apply_identity_result(r,{'candidates':summarize(hits)},{'JY009'},{})
+        assert r['detected_operator']=='JY009' and r['identity_status']=='verified'
+        # 纯数字人员编号注册后也能被卡片OCR作为已登记编号识别。
+        numeric=[{'text':'123456','confidence':.99,'box':[[10,10],[200,10],[200,80],[10,80]]}]
+        assert card_candidates(numeric,20,544,{'123456'}, {})[0]['kind']=='person'
+
+def test_registration_rejects_privilege_fields_invalid_input_and_secrets():
+    import backend.main as main
+    with TestClient(app) as c:
+        body={'code':'JY010','name':'检验员','password':'SecretPass123!','confirm_password':'SecretPass123!'}
+        for injected in ({'role':'admin'},{'active':True},{'signature':'other.png'}):
+            response=c.post('/api/register',json={**body,**injected})
+            assert response.status_code==422
+            assert body['password'] not in response.text
+        for changed in ({'confirm_password':'DifferentPass123!'},{'code':'不合法编号'},{'name':'  '},{'password':'short','confirm_password':'short'}):
+            response=c.post('/api/register',json={**body,**changed})
+            assert response.status_code==422
+            assert body['password'] not in response.text
+        with connect() as con:assert not con.execute('SELECT 1 FROM users WHERE code="JY010"').fetchone()
+        address='testclient';previous=main._registration_attempts.get(address)
+        try:
+            import time
+            main._registration_attempts[address]=[time.time()]*10
+            assert c.post('/api/register',json=body).status_code==429
+        finally:
+            if previous is None:main._registration_attempts.pop(address,None)
+            else:main._registration_attempts[address]=previous
+
+def test_busy_circle_blocks_constant_reading_and_resets_stable_window():
+    collector=StableCollector()
+    for t in (0,.5,1,1.5,2,2.5):
+        assert collector.feed(t,('200.0009','g'),.99,instrument_stable=False) is None
+    assert collector.feed(3,('200.0009','g'),.99,instrument_stable=True) is None
+    assert collector.feed(3.5,('200.0009','g'),.99,instrument_stable=True) is None
+    assert collector.feed(4,('200.0009','g'),.99,instrument_stable=False) is None
+    found=[collector.feed(t,('200.0009','g'),.99,instrument_stable=True) for t in (4.5,5,5.5,6,6.5)]
+    assert all(x is None for x in found[:-1]) and found[-1]['timestamp']==6.5
+
+def test_real_circle_presence_and_unit_recognition_regression():
+    from backend.vision import preview_reading,frame_at,crop,read_display
+    source=Path(__file__).resolve().parent.parent/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    if not source.exists():pytest.skip('客户视频未提供')
+    tight=[.107,.676,.841,.753]
+    busy=preview_reading(source,35,tight)
+    assert busy['reading']=={'value':'200.0424','unit':'g'}
+    assert busy['unit_recovered']
+    assert busy['indicator']['status']=='present'
+    assert not busy['eligible_for_stability_window'] and not busy['single_frame_is_measurement']
+    wide=[.1,.65,.9,.8]
+    assert read_display(crop(frame_at(source,37),wide))['indicator']['status']=='present'
+    assert read_display(crop(frame_at(source,38),wide))['indicator']['status']=='absent'
+    collector=StableCollector();found=[]
+    for t in (37,37.5,38,38.5,39,39.5,40):
+        result=read_display(crop(frame_at(source,t),wide))
+        point=collector.feed(t,result['parsed'],result['confidence'],instrument_stable=result['indicator']['status']=='absent')
+        if point:found.append(point)
+    assert len(found)==1 and found[0]['timestamp']==39.5
+
+def test_manual_confirmation_rejects_busy_circle_in_evidence_window(monkeypatch):
+    import backend.main as main
+    import numpy as np
+    monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),200,dtype=np.uint8))
+    monkeypatch.setattr(main,'read_display',lambda image:{'indicator':{'status':'present'}})
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b,'busy-manual')
+        with connect() as con:save(con,r)
+        body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'核对视频读数'}
+        response=c.put('/api/records/busy-manual/reading',json=body)
+        assert response.status_code==400 and '圆圈' in response.json()['detail']
+
+def test_exact_cache_requires_identical_pixels_and_isolates_mutable_results():
+    from backend.inference_runtime import ExactCache,image_key
+    import numpy as np
+    cache=ExactCache(2);a=np.zeros((10,10,3),dtype=np.uint8);b=a.copy();b[0,0,0]=1
+    ka=image_key(a,'model1');kb=image_key(b,'model1')
+    assert ka!=kb and ka!=image_key(a,'model2')
+    cache.put(ka,{'lines':[{'text':'200.0009'}]})
+    changed=cache.get(ka);changed['lines'][0]['text']='999'
+    assert cache.get(ka)['lines'][0]['text']=='200.0009'
+    assert cache.get(kb) is None
+    cache.put(kb,{'result':2});cache.put('third',{'result':3})
+    assert cache.get(ka) is None
+
+def test_parallel_frame_processing_preserves_chronological_order():
+    from backend.inference_runtime import ordered_map
+    import time
+    import threading
+    barrier=threading.Barrier(4)
+    completed=[]
+    def process(i):
+        if i<4:barrier.wait(timeout=5)
+        time.sleep((3-i%4)*.005)
+        completed.append(i)
+        return i
+    result=list(ordered_map(process,range(12),workers=4))
+    assert result==list(range(12))
+    assert completed!=result
+
+def test_parallel_ocr_matches_serial_reference_on_real_key_frames():
+    import importlib.util
+    from backend.vision import frame_at,crop,read_display
+    from backend.inference_runtime import ordered_map
+    root=Path(__file__).resolve().parent.parent
+    source=root/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    if not source.exists():pytest.skip('客户视频未提供')
+    spec=importlib.util.spec_from_file_location('serial_test_reference',root/'tests/fixtures/vision_serial_reference.py')
+    reference=importlib.util.module_from_spec(spec);spec.loader.exec_module(reference)
+    images=[crop(frame_at(source,t),[.1,.65,.9,.8]) for t in (35,37,37.5,39.5,95,148.5,206.5,251.5)]
+    expected=[reference.read_display(image) for image in images]
+    actual=list(ordered_map(read_display,images))
+    assert actual==expected

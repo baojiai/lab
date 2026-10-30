@@ -1,0 +1,440 @@
+{
+  "video": "295ed49aaa4dc37eadf402db4d0b7434.mp4",
+  "duration": 272.3996666666667,
+  "roi": [
+    0.1,
+    0.65,
+    0.9,
+    0.8
+  ],
+  "workers": 4,
+  "sample_rate": 2,
+  "serial": {
+    "seconds": 349.1323573999107,
+    "frames": 544,
+    "summary": {
+      "readings": [
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 39.5,
+          "confidence": 0.9861576557159424
+        },
+        {
+          "value": "200.0008",
+          "unit": "g",
+          "timestamp": 68.5,
+          "confidence": 0.9883431792259216
+        },
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 95.0,
+          "confidence": 0.984122633934021
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 128.0,
+          "confidence": 0.974631667137146
+        },
+        {
+          "value": "50.0002",
+          "unit": "g",
+          "timestamp": 148.5,
+          "confidence": 0.9808171987533569
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 172.5,
+          "confidence": 0.9780489206314087
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 206.5,
+          "confidence": 0.9733780452183315
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 229.5,
+          "confidence": 0.9797840118408203
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 251.5,
+          "confidence": 0.98203444480896
+        }
+      ],
+      "cards": [
+        {
+          "kind": "balance",
+          "code": "F001",
+          "frames": 8,
+          "confirmed_by_frames": true,
+          "timestamp": 10.5,
+          "last_timestamp": 14.0,
+          "confidence": 0.971796303987503,
+          "evidence": {
+            "code": "F001",
+            "kind": "balance",
+            "timestamp": 13.0,
+            "confidence": 0.982246607542038,
+            "box": [
+              [
+                175.0,
+                532.0
+              ],
+              [
+                349.0,
+                536.0
+              ],
+              [
+                347.0,
+                607.0
+              ],
+              [
+                174.0,
+                603.0
+              ]
+            ],
+            "text": "F001"
+          }
+        },
+        {
+          "kind": "person",
+          "code": "JY001",
+          "frames": 9,
+          "confirmed_by_frames": true,
+          "timestamp": 17.5,
+          "last_timestamp": 21.5,
+          "confidence": 0.9841410716374716,
+          "evidence": {
+            "code": "JY001",
+            "kind": "person",
+            "timestamp": 19.0,
+            "confidence": 0.9910398483276367,
+            "box": [
+              [
+                114.0,
+                540.0
+              ],
+              [
+                353.0,
+                540.0
+              ],
+              [
+                353.0,
+                617.0
+              ],
+              [
+                114.0,
+                617.0
+              ]
+            ],
+            "text": "JY001"
+          }
+        }
+      ]
+    },
+    "stage_seconds": {
+      "decode": 4.659610795089975,
+      "cards": 137.6916189014446,
+      "display": 206.11255120136775
+    }
+  },
+  "parallel": {
+    "seconds": 179.25022339983843,
+    "frames": 544,
+    "summary": {
+      "readings": [
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 39.5,
+          "confidence": 0.9861576557159424
+        },
+        {
+          "value": "200.0008",
+          "unit": "g",
+          "timestamp": 68.5,
+          "confidence": 0.9883431792259216
+        },
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 95.0,
+          "confidence": 0.984122633934021
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 128.0,
+          "confidence": 0.974631667137146
+        },
+        {
+          "value": "50.0002",
+          "unit": "g",
+          "timestamp": 148.5,
+          "confidence": 0.9808171987533569
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 172.5,
+          "confidence": 0.9780489206314087
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 206.5,
+          "confidence": 0.9733780452183315
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 229.5,
+          "confidence": 0.9797840118408203
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 251.5,
+          "confidence": 0.98203444480896
+        }
+      ],
+      "cards": [
+        {
+          "kind": "balance",
+          "code": "F001",
+          "frames": 8,
+          "confirmed_by_frames": true,
+          "timestamp": 10.5,
+          "last_timestamp": 14.0,
+          "confidence": 0.971796303987503,
+          "evidence": {
+            "code": "F001",
+            "kind": "balance",
+            "timestamp": 13.0,
+            "confidence": 0.982246607542038,
+            "box": [
+              [
+                175.0,
+                532.0
+              ],
+              [
+                349.0,
+                536.0
+              ],
+              [
+                347.0,
+                607.0
+              ],
+              [
+                174.0,
+                603.0
+              ]
+            ],
+            "text": "F001"
+          }
+        },
+        {
+          "kind": "person",
+          "code": "JY001",
+          "frames": 9,
+          "confirmed_by_frames": true,
+          "timestamp": 17.5,
+          "last_timestamp": 21.5,
+          "confidence": 0.9841410716374716,
+          "evidence": {
+            "code": "JY001",
+            "kind": "person",
+            "timestamp": 19.0,
+            "confidence": 0.9910398483276367,
+            "box": [
+              [
+                114.0,
+                540.0
+              ],
+              [
+                353.0,
+                540.0
+              ],
+              [
+                353.0,
+                617.0
+              ],
+              [
+                114.0,
+                617.0
+              ]
+            ],
+            "text": "JY001"
+          }
+        }
+      ]
+    },
+    "stage_seconds": {
+      "decode": 6.9569464032538235,
+      "cards": 274.1527012982406,
+      "display": 441.16487639653496
+    }
+  },
+  "cached_repeat": {
+    "seconds": 4.5809039999730885,
+    "frames": 544,
+    "summary": {
+      "readings": [
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 39.5,
+          "confidence": 0.9861576557159424
+        },
+        {
+          "value": "200.0008",
+          "unit": "g",
+          "timestamp": 68.5,
+          "confidence": 0.9883431792259216
+        },
+        {
+          "value": "200.0009",
+          "unit": "g",
+          "timestamp": 95.0,
+          "confidence": 0.984122633934021
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 128.0,
+          "confidence": 0.974631667137146
+        },
+        {
+          "value": "50.0002",
+          "unit": "g",
+          "timestamp": 148.5,
+          "confidence": 0.9808171987533569
+        },
+        {
+          "value": "50.0003",
+          "unit": "g",
+          "timestamp": 172.5,
+          "confidence": 0.9780489206314087
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 206.5,
+          "confidence": 0.9733780452183315
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 229.5,
+          "confidence": 0.9797840118408203
+        },
+        {
+          "value": "10.0001",
+          "unit": "g",
+          "timestamp": 251.5,
+          "confidence": 0.98203444480896
+        }
+      ],
+      "cards": [
+        {
+          "kind": "balance",
+          "code": "F001",
+          "frames": 8,
+          "confirmed_by_frames": true,
+          "timestamp": 10.5,
+          "last_timestamp": 14.0,
+          "confidence": 0.971796303987503,
+          "evidence": {
+            "code": "F001",
+            "kind": "balance",
+            "timestamp": 13.0,
+            "confidence": 0.982246607542038,
+            "box": [
+              [
+                175.0,
+                532.0
+              ],
+              [
+                349.0,
+                536.0
+              ],
+              [
+                347.0,
+                607.0
+              ],
+              [
+                174.0,
+                603.0
+              ]
+            ],
+            "text": "F001"
+          }
+        },
+        {
+          "kind": "person",
+          "code": "JY001",
+          "frames": 9,
+          "confirmed_by_frames": true,
+          "timestamp": 17.5,
+          "last_timestamp": 21.5,
+          "confidence": 0.9841410716374716,
+          "evidence": {
+            "code": "JY001",
+            "kind": "person",
+            "timestamp": 19.0,
+            "confidence": 0.9910398483276367,
+            "box": [
+              [
+                114.0,
+                540.0
+              ],
+              [
+                353.0,
+                540.0
+              ],
+              [
+                353.0,
+                617.0
+              ],
+              [
+                114.0,
+                617.0
+              ]
+            ],
+            "text": "JY001"
+          }
+        }
+      ]
+    },
+    "stage_seconds": {
+      "decode": 4.538904301123694,
+      "cards": 0.24492210033349693,
+      "display": 0.09387349965982139
+    }
+  },
+  "speedup": 1.9477373627654033,
+  "repeat_speedup": 76.2147291019331,
+  "different_frames": [],
+  "repeat_different_frames": [],
+  "all_frames_equal": true,
+  "ocr_cache": {
+    "entries": 817,
+    "hits": 273,
+    "misses": 817,
+    "limit": 2048
+  },
+  "display_cache": {
+    "entries": 544,
+    "hits": 544,
+    "misses": 544,
+    "limit": 1024
+  }
+}
