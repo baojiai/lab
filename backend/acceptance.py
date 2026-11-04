@@ -1,0 +1,48 @@
+"""自动采纳有完整稳定证据的示值，保留人工修正及来源，不冒充人工确认。"""
+from collections import Counter
+from math import isfinite
+from backend.domain import grams
+
+POLICY='stable_ocr_v1'
+
+def auto_accept_readings(record):
+    rows=record.get('readings',[])
+    candidates=record.get('candidates',[])
+    counts=Counter(x['rule_index'] for x in rows)
+    slots=Counter((x['rule_index'],x['repeat']) for x in rows)
+    ids=Counter(x.get('candidate_id') for x in rows)
+    by_id={x['id']:x for x in candidates}
+    # 多余候选可能意味着误分组或重复称量，不静默丢弃后自动确认。
+    unambiguous=len(candidates)==9 and len(rows)==9 and all(counts[i]==3 for i in range(3))
+    accepted=0
+    for row in rows:
+        if row.get('confirmed') and row.get('confirmation_source')!='automatic':continue
+        c=by_id.get(row.get('candidate_id'))
+        proof=c.get('stability_evidence',{}) if c else {}
+        valid=False
+        try:
+            start,end=float(proof['window_start']),float(proof['window_end'])
+            timestamp=float(c['timestamp']);confidence=float(c['confidence'])
+            valid=(unambiguous and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
+                   and record.get('stability_policy')=='circle_absent_v1'
+                   and proof.get('mode')=='circle_absent' and proof.get('status')=='verified'
+                   and proof.get('indicator')=='absent' and end-start>=2-1e-6
+                   and all(isfinite(x) for x in (start,end,timestamp,confidence))
+                   and 0<=start<end<=record['duration'] and abs(end-timestamp)<1e-6
+                   and confidence>=.8 and grams(c['value'],c['unit'])!=0
+                   and grams(row['value'],row['unit'])==grams(c['value'],c['unit'])
+                   and row['unit']==c['unit'] and abs(row['timestamp']-timestamp)<1e-6
+                   and all(other is row or abs(other['timestamp']-timestamp)>=2 for other in rows))
+        except (KeyError,TypeError,ValueError):pass
+        row['confirmed']=row['evidence_confirmed']=bool(valid)
+        if valid:
+            row['stability_evidence']=proof.copy()
+            row['confirmation_source']='automatic'
+            row['confirmation_policy']=POLICY
+            # 数字OCR不能推断双量程切换动作。
+            row['range_confirmed']=bool(row.get('range_confirmed')) if record['balance']['dual'] else True
+            accepted+=1
+        elif row.get('confirmation_source')=='automatic':
+            row.pop('confirmation_source',None);row.pop('confirmation_policy',None)
+    record['automatic_verification']={'policy':POLICY,'accepted':accepted,'total':len(rows),'ambiguous_candidates':not unambiguous,'range_review_required':bool(record['balance']['dual'])}
+    return record['automatic_verification']

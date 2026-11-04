@@ -2,6 +2,7 @@
 import copy
 from backend.store import connect,get_record,save,audit,DATA,now
 from backend.domain import StableCollector,grams
+from backend.acceptance import auto_accept_readings
 
 def review_stability(ident):
     from backend.vision import frame_at,crop,read_display
@@ -41,6 +42,7 @@ def review_stability(ident):
                 if c:
                     c.setdefault('previous_evidence_timestamp',c['timestamp']);c.update(timestamp=row['timestamp'],stability_evidence=row['stability_evidence'])
             r['stability_review'].update(status='completed',progress=100,message=f'稳定复查完成：{verified}/{len(updated)}项通过',verified=verified,total=len(updated))
+            auto_accept_readings(r)
             save(con,r);audit(con,None,'按圆圈消失规则复查稳定取点',ident,{'verified':verified,'total':len(updated),'before':before,'after':updated})
     except Exception as e:
         with connect() as con:

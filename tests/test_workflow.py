@@ -18,6 +18,44 @@ import pytest
 def login(client,code):
     assert client.post('/api/login',json={'code':code,'password':'TestPassword123!'}).status_code==200
 
+def test_operator_can_register_balance_and_use_it_without_overwriting():
+    import cv2
+    import numpy as np
+    from backend.identity import card_candidates,summarize,apply_identity_result
+    with TestClient(app) as c:
+        assert c.post('/api/balances',json={}).status_code==401
+        login(c,'LY001')
+        original=c.get('/api/balances').json()[0]
+        body=copy.deepcopy(original)
+        body.update(code='  zz009  ',unique='DZTP-NEW-009',weight_group='FM009')
+        invalid=copy.deepcopy(body);invalid['rules'][0]['lower']='999'
+        assert c.post('/api/balances',json=invalid).status_code==400
+        res=c.post('/api/balances',json=body)
+        assert res.status_code==201,res.text
+        created=res.json();assert created['code']=='ZZ009'
+        duplicate=copy.deepcopy(body);duplicate['unique']='SHOULD-NOT-REPLACE'
+        assert c.post('/api/balances',json=duplicate).status_code==409
+        assert c.put('/api/balances/ZZ009',json=created).status_code==403
+        assert next(b for b in c.get('/api/balances').json() if b['code']=='ZZ009')==created
+        video=DATA/'new-balance-test.mp4'
+        writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),10,(320,240))
+        for _ in range(30):writer.write(np.full((240,320,3),180,dtype=np.uint8))
+        writer.release()
+        uploaded=c.post('/api/records',data={'balance':'ZZ009'},files={'file':('new.mp4',video.read_bytes(),'video/mp4')})
+        assert uploaded.status_code==200,uploaded.text
+        r=uploaded.json();assert r['balance']==created
+        hits=[]
+        for t in (0,.5):
+            lines=[{'text':code,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for code in ('ZZ009','LY001')]
+            hits+=card_candidates(lines,t,544,{'LY001'},{'ZZ009':'ZZ009'})
+        apply_identity_result(r,{'candidates':summarize(hits)},{'LY001'},{'ZZ009':'ZZ009'})
+        assert r['balance_verified'] and r['identity_status']=='verified'
+        login(c,'admin')
+        edited=copy.deepcopy(created);edited['department']='检验二室'
+        assert c.put('/api/balances/ZZ009',json=edited).status_code==200
+        assert c.get('/api/records/'+r['id']).json()['balance']==created
+        assert any(x['action']=='录入新天平' and x['target']=='ZZ009' for x in c.get('/api/audit').json())
+
 def test_decimal_and_stability():
     assert grams('200042.4','mg')==grams('200.0424','g')
     assert parse_reading('200.01 mg')==('200.01','mg')
@@ -395,3 +433,101 @@ def test_parallel_ocr_matches_serial_reference_on_real_key_frames():
     expected=[reference.read_display(image) for image in images]
     actual=list(ordered_map(read_display,images))
     assert actual==expected
+
+def automatic_record(balance,ident='automatic'):
+    r=make_record(balance,ident);r['stability_policy']='circle_absent_v1'
+    for row,c in zip(r['readings'],r['candidates']):
+        row.update(confirmed=False,evidence_confirmed=False)
+        proof={'mode':'circle_absent','status':'verified','indicator':'absent','window_start':c['timestamp']-2,'window_end':c['timestamp'],'window_seconds':2}
+        c.update(confidence=.99,stability_evidence=proof)
+        row['stability_evidence']=copy.deepcopy(proof)
+    return r
+
+def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
+    from backend.acceptance import auto_accept_readings
+    from backend.domain import assessment_issues
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+    r=automatic_record(b)
+    assert auto_accept_readings(r)['accepted']==9
+    assert assess(r)=='校验有效' and assessment_issues(r)==[]
+    assert all(x['confirmation_source']=='automatic' for x in r['readings'])
+    # 超限示值也自动采纳，不能用“自动”掩盖异常。
+    r=automatic_record(b);r['readings'][0]['value']=r['candidates'][0]['value']='200.11'
+    assert auto_accept_readings(r)['accepted']==9 and assess(r)=='天平异常'
+    for mutate in (
+        lambda r:r['candidates'][0].update(confidence=.79),
+        lambda r:r['candidates'][0]['stability_evidence'].update(indicator='present'),
+        lambda r:r['candidates'][0]['stability_evidence'].update(window_start=4),
+        lambda r:r['candidates'][0]['stability_evidence'].update(status='unknown'),
+        lambda r:r['readings'][0].update(value='123'),
+    ):
+        r=automatic_record(b);mutate(r)
+        assert auto_accept_readings(r)['accepted']==8 and not r['readings'][0]['confirmed']
+        assert assess(r)=='过程无效' and assessment_issues(r)
+    r=automatic_record(b);r['candidates'].append(copy.deepcopy(r['candidates'][0]))
+    assert auto_accept_readings(r)['accepted']==0
+    r=automatic_record(b);r['identity_status']='unknown';auto_accept_readings(r)
+    assert assess(r)=='过程无效'
+    r=automatic_record(b);r['balance']['dual']=True
+    for row in r['readings']:row['range_confirmed']=False
+    assert auto_accept_readings(r)['accepted']==9 and assess(r)=='过程无效'
+
+def test_auto_verify_api_submit_and_locked_history():
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        r=automatic_record(b,'auto-api')
+        with connect() as con:save(con,r)
+        login(c,'LE002');assert c.post('/api/records/auto-api/auto-verify').status_code==403
+        login(c,'LY001');res=c.post('/api/records/auto-api/auto-verify')
+        assert res.status_code==200 and res.json()['automatic_verification']['accepted']==9
+        assert c.get('/api/records/auto-api').json()['assessment_issues']==[]
+        assert c.post('/api/records/auto-api/submit').json()['conclusion']=='校验有效'
+        assert c.post('/api/records/auto-api/auto-verify').status_code==409
+        locked=automatic_record(b,'auto-locked');locked['status']='reviewed'
+        with connect() as con:save(con,locked)
+        assert c.post('/api/records/auto-locked/auto-verify').status_code==409
+        assert not c.get('/api/records/auto-locked').json()['readings'][0]['confirmed']
+
+def test_persistent_cache_survives_reload_and_isolates_config(tmp_path):
+    from backend.recognition_cache import RecognitionCache,video_key,cache_key
+    import numpy as np
+    cache=RecognitionCache(tmp_path/'vision.sqlite3',limit=2)
+    image=np.zeros((12,16,3),dtype=np.uint8);key=cache_key(image,'revision1')
+    cache.put(key,{'lines':[{'text':'200.0009'}]})
+    other=RecognitionCache(cache.path,limit=2)
+    loaded=other.get(key);loaded['lines'][0]['text']='changed'
+    assert cache.get(key)['lines'][0]['text']=='200.0009'
+    changed=image.copy();changed[0,0,0]=1
+    assert cache_key(changed,'revision1')!=key and cache_key(image,'revision2')!=key
+    other.put('second',{});other.put('third',{})
+    assert other.get(key) is None
+    r={'sha256':'a'*64,'roi':[.1,.6,.9,.8],'balance':{'division':'.1','rules':[{'nominal':'200'},{'nominal':'50'},{'nominal':'10'}]}}
+    first=video_key(r);r['operator']='NEW001';r['balance']['code']='NEWBAL'
+    assert video_key(r)==first
+    r['roi'][0]=.11;assert video_key(r)!=first
+    r['roi'][0]=.1;r['balance']['division']='.01';assert video_key(r)!=first
+
+def test_reused_video_rechecks_identity_and_rules_without_inference(monkeypatch):
+    import backend.vision as vision
+    from backend.recognition_cache import video_key
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        r=automatic_record(b,'video-cache');r.update(roi=[.1,.6,.9,.8],sha256='ab'*32)
+        card_lines=[{'text':text,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for text in ('LY001','TP001')]
+        observations=[{'timestamp':t,'width':544,'lines':card_lines} for t in (1,1.5)]
+        bundle={'candidates':r['candidates'],'diagnostics':{'sampled':400,'parsed_frames':300,'performance':{'elapsed_seconds':123}},'card_observations':observations}
+        vision.disk_cache.put(video_key(r),bundle)
+        r.update(readings=[],candidates=[],identity_status='unknown',balance_verified=False)
+        with connect() as con:save(con,r)
+        monkeypatch.setattr(vision.cv2,'VideoCapture',lambda *a:pytest.fail('cache hit must not decode or OCR'))
+        vision.analyze(r['id'])
+        result=c.get('/api/records/'+r['id']).json()
+        assert result['automatic_verification']['accepted']==9 and result['conclusion']=='校验有效'
+        assert result['ocr_diagnostics']['performance']['cache']=='video'
+        # 同视频换操作账号，复用视觉结果也不能复用身份结论。
+        changed=copy.deepcopy(r);changed.update(id='video-cache-mismatch',operator='LE002')
+        with connect() as con:save(con,changed)
+        vision.analyze(changed['id'])
+        result=c.get('/api/records/'+changed['id']).json()
+        assert result['identity_status']=='mismatch' and result['conclusion']=='身份不一致'

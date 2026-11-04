@@ -42,6 +42,29 @@ def assess(record):
         abnormal |= not (Decimal(rule['lower']) <= val <= Decimal(rule['upper']))
     return '天平异常' if abnormal else '校验有效'
 
+def assessment_issues(record):
+    """解释证据完整性，不修改读数或结论。"""
+    issues=[]
+    if record.get('identity_status')!='verified':issues.append('人员编号尚未匹配' if record.get('identity_status')!='mismatch' else '视频人员与登录人员不一致')
+    if not record.get('balance_verified'):issues.append('天平编号尚未匹配')
+    checks=record.get('checks',{})
+    if not checks.get('clean'):issues.append('尚未确认天平清洁')
+    if not checks.get('level'):issues.append('尚未确认水平调节')
+    if checks.get('internal') not in ('是','NA'):issues.append('内部校正未通过或未确认')
+    rows=record.get('readings',[])
+    for i in range(3):
+        for j in range(1,4):
+            matches=[x for x in rows if x['rule_index']==i and x['repeat']==j]
+            label=f'{record["balance"]["rules"][i]["nominal"]}g 第{j}次'
+            if len(matches)!=1:issues.append(label+'缺失或重复');continue
+            x=matches[0]
+            if record.get('stability_policy')=='circle_absent_v1' and x.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):issues.append(label+'缺少有效稳定窗口')
+            if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
+            if not x.get('range_confirmed'):issues.append(label+'需核对双量程切换')
+            if grams(x['value'],x['unit'])==0:issues.append(label+'为空载零值')
+    if len(rows)>9:issues.append('称量记录多于九次，需核对分配')
+    return issues
+
 class StableCollector:
     """连续稳定2秒；零值重新武装；读数缺失/暗屏打断稳定计时。"""
     def __init__(self, seconds=2, zero_tolerance='0'):

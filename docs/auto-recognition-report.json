@@ -1,0 +1,61 @@
+{
+  "video": "295ed49aaa4dc37eadf402db4d0b7434.mp4",
+  "duration": 272.3996666666667,
+  "frames_compared": 544,
+  "different_frames": [],
+  "cold_seconds": 199.24486129999423,
+  "persistent_repeat_seconds": 0.04863900000054855,
+  "auto_accepted": 9,
+  "conclusion": "校验有效",
+  "first_pass_stage_seconds": {
+    "cards": 310.812944099991,
+    "display": 483.8795891000045
+  },
+  "readings": [
+    {
+      "value": "200.0009",
+      "unit": "g",
+      "timestamp": 39.5
+    },
+    {
+      "value": "200.0008",
+      "unit": "g",
+      "timestamp": 68.5
+    },
+    {
+      "value": "200.0009",
+      "unit": "g",
+      "timestamp": 95.0
+    },
+    {
+      "value": "50.0003",
+      "unit": "g",
+      "timestamp": 128.0
+    },
+    {
+      "value": "50.0002",
+      "unit": "g",
+      "timestamp": 148.5
+    },
+    {
+      "value": "50.0003",
+      "unit": "g",
+      "timestamp": 172.5
+    },
+    {
+      "value": "10.0001",
+      "unit": "g",
+      "timestamp": 206.5
+    },
+    {
+      "value": "10.0001",
+      "unit": "g",
+      "timestamp": 229.5
+    },
+    {
+      "value": "10.0001",
+      "unit": "g",
+      "timestamp": 251.5
+    }
+  ]
+}

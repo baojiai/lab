@@ -18,11 +18,12 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 import cv2
 from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify
-from backend.domain import grams, assess
+from backend.domain import grams, assess, assessment_issues
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display
 from backend.stability_review import review_stability
 from backend.speech import available as speech_available, transcribe_record, subtitles
 from backend.identity import scan_record_cards
+from backend.acceptance import auto_accept_readings
 
 @asynccontextmanager
 async def lifespan(app):
@@ -178,6 +179,7 @@ class Rule(BaseModel):
     range:str='单量程'
 
 class Balance(BaseModel):
+    model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
     code:str=Field(pattern=r'^[A-Z0-9_-]{2,30}$')
     unique:str=Field(min_length=1,max_length=80)
     department:str='检验一室'
@@ -189,21 +191,45 @@ class Balance(BaseModel):
     correction:str='手动触发'
     rules:list[Rule]=Field(min_length=3,max_length=3)
 
+    @field_validator('code',mode='before')
+    @classmethod
+    def normalize_code(cls,value):
+        return value.strip().upper() if isinstance(value,str) else value
+
+    @field_validator('department','maximum','division','weight_group','correction')
+    @classmethod
+    def required_text(cls,value):
+        if not value: raise ValueError('请完整填写天平资料与砝码规则')
+        return value
+
 @app.get('/api/balances')
 def balances(u=Depends(current)):
     with connect() as con:
         return [json.loads(x['body']) for x in con.execute('SELECT body FROM balances ORDER BY code')]
 
-@app.put('/api/balances/{code}')
-def balance_save(code:str,body:Balance,u=Depends(current)):
-    roles(u,'admin','reviewer')
-    if code!=body.code: fail('编号不一致')
+def validate_balance_rules(body):
     noms=[]
     for rule in body.rules:
         n,l,h=[grams(v,'g') for v in (rule.nominal,rule.lower,rule.upper)]
         if not 0<l<=n<=h: fail('允许范围需满足 0 < 下限 ≤ 标称值 ≤ 上限')
         noms.append(n)
     if len(set(noms))!=3: fail('三个砝码标称值不能重复')
+
+@app.post('/api/balances',status_code=201)
+def balance_create(body:Balance,u=Depends(current)):
+    roles(u,'operator','admin','reviewer')
+    validate_balance_rules(body)
+    with connect() as con:
+        inserted=con.execute('INSERT INTO balances VALUES(?,?) ON CONFLICT(code) DO NOTHING',(body.code,body.model_dump_json()))
+        if not inserted.rowcount: fail('该天平编号已录入，请使用已有天平；如需修改资料请联系管理员或复核人员',409)
+        audit(con,u,'录入新天平',body.code,body.model_dump())
+    return body
+
+@app.put('/api/balances/{code}')
+def balance_save(code:str,body:Balance,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    if code!=body.code: fail('编号不一致')
+    validate_balance_rules(body)
     with connect() as con:
         con.execute('INSERT OR REPLACE INTO balances VALUES(?,?)',(code,body.model_dump_json()))
         audit(con,u,'维护天平规则',code,body.model_dump())
@@ -275,6 +301,7 @@ def detail(ident:str,u=Depends(current)):
     with connect() as con:
         r=record(con,ident)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
+        r['assessment_issues']=assessment_issues(r)
     return r
 
 @app.post('/api/records')
@@ -455,6 +482,14 @@ def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     tasks.add_task(review_stability,ident)
     return {'ok':True}
 
+@app.post('/api/records/{ident}/auto-verify')
+def verify_automatic_readings(ident:str,u=Depends(current)):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        result=auto_accept_readings(r)
+        save(con,r);audit(con,u,'自动核验已有稳定示值',ident,result)
+    return r
+
 class Notes(BaseModel):
     notes:str=Field(max_length=2000)
     clean:bool
@@ -479,6 +514,7 @@ def submit(ident:str,u=Depends(current)):
         if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请先根据语音或原视频信息确认拍摄日期时间')
         if r['identity_status']=='mismatch': fail('视频中的操作人员与当前登录人员不一致，不生成正式记录')
         if r['identity_status']!='verified' or not r['balance_verified']: fail('请先完成开头人员和天平编号核对')
+        auto_accept_readings(r)
         r['status']='pending'; save(con,r); audit(con,u,'提交复核',ident,{'conclusion':r['conclusion']})
     return r
 

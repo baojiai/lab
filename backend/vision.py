@@ -8,6 +8,8 @@ import numpy as np
 from backend.domain import StableCollector, parse_reading
 from backend.store import DATA, connect, get_record, save, audit
 from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS
+from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION
+from backend.acceptance import auto_accept_readings
 
 _lock = threading.Lock()
 _detector = None
@@ -18,6 +20,11 @@ def ocr(image):
     key=image_key(image,'rapidocr-1.4.4-resize160-pad12-v1')
     cached=_ocr_cache.get(key)
     if cached is not None:return cached
+    disk_key='ocr:'+cache_key(image,REVISION)
+    cached=disk_cache.get(disk_key)
+    if cached is not None:
+        _ocr_cache.put(key,cached)
+        return cached
     scale=1
     if image.shape[0]<160:
         scale=min(3,160/image.shape[0])
@@ -26,6 +33,7 @@ def ocr(image):
     result,_=engine_call(image)
     lines=[{'box':((np.array(x[0],dtype=float)-12)/scale).tolist(), 'text':x[1], 'confidence':float(x[2])} for x in (result or [])]
     _ocr_cache.put(key,lines)
+    disk_cache.put(disk_key,lines)
     return lines
 
 def read_display(image):
@@ -66,16 +74,20 @@ def sampled_frames(cap,duration):
         yield n,t,frame if ok else None
 
 def inspect_sample(item,roi,duration):
+    from time import perf_counter
     n,t,frame=item
     if frame is None:return {'n':n,'timestamp':t,'missing':True}
+    started=perf_counter()
     card_lines=ocr(frame) if t<duration/2 else []
+    card_seconds=perf_counter()-started
+    started=perf_counter()
     selected=roi or detect(frame)
     display=None;readable=False
     if selected:
         patch=crop(frame,selected);gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
         readable=float(gray.mean())>25 and float(gray.std())>8
         display=read_display(patch) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
-    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable}
+    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'timing':{'cards':card_seconds,'display':perf_counter()-started}}
 
 def reading_from_lines(lines):
     """单位可能是独立OCR框：只合并同行、右侧且相邻的数值与单位。"""
@@ -179,6 +191,15 @@ def analyze(ident):
                 b=json.loads(row['body'])
                 if b['active']:
                     device_codes[b['code']]=b['code'];device_codes[b['unique']]=b['code']
+        from time import perf_counter
+        started=perf_counter()
+        known={x['code'] for x in users}
+        result_key=video_key(r)
+        bundle=disk_cache.get(result_key) if result_key else None
+        if bundle is not None:
+            bundle['diagnostics']['performance']={'workers':WORKERS,'elapsed_seconds':round(perf_counter()-started,3),'cache':'video','original_elapsed_seconds':bundle['diagnostics'].get('performance',{}).get('elapsed_seconds')}
+            finish_analysis(ident,bundle,known,device_codes)
+            return
         path=DATA/'videos'/r['video']
         cap=cv2.VideoCapture(str(path))
         fps=cap.get(cv2.CAP_PROP_FPS)
@@ -194,23 +215,21 @@ def analyze(ident):
         smallest=min(Decimal(x['nominal']) for x in r['balance']['rules'])
         zero_tolerance=min(max(divisions)*Decimal('.002'),smallest*Decimal('.001')) if divisions else Decimal('0')
         from backend.identity import card_candidates,summarize,apply_identity_result
-        card_hits=[];cards=[];candidates=[];collector=StableCollector(zero_tolerance=zero_tolerance)
-        diagnostics={'sampled':0,'readable_frames':0,'parsed_frames':0,'unparsed_frames':0,'zero_frames':0,'busy_circle_frames':0,'indicator_unknown_frames':0,'samples':[]}
+        card_observations=[];candidates=[];collector=StableCollector(zero_tolerance=zero_tolerance)
+        diagnostics={'sampled':0,'readable_frames':0,'parsed_frames':0,'unparsed_frames':0,'zero_frames':0,'busy_circle_frames':0,'indicator_unknown_frames':0,'samples':[],'stage_seconds':{'cards':0,'display':0}}
         known={x['code'] for x in users}
         try:
             from time import perf_counter
-            started=perf_counter()
             inspect=lambda item:inspect_sample(item,r.get('roi'),duration)
             for observation in ordered_map(inspect,sampled_frames(cap,duration)):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
                     collector.feed(t,None)
                     continue
+                for key,value in observation['timing'].items():diagnostics['stage_seconds'][key]+=value
                 if t<duration/2:
                     lines=observation['card_lines']
-                    hits=card_candidates(lines,t,observation['width'],known,device_codes)
-                    card_hits.extend(hits)
-                    if hits:cards.append({'timestamp':t,'lines':lines})
+                    card_observations.append({'timestamp':t,'width':observation['width'],'lines':lines})
                 roi=observation['roi']
                 if roi:
                     display=observation['display'];readable=observation['readable']
@@ -235,27 +254,42 @@ def analyze(ident):
             diagnostics['performance']={'workers':WORKERS,'elapsed_seconds':round(perf_counter()-started,3),'ocr_cache':_ocr_cache.info(),'display_cache':_display_cache.info()}
         finally:
             cap.release()
-        with connect() as con:
-            con.execute('BEGIN IMMEDIATE')
-            r=get_record(con,ident)
-            warnings=[]
-            if not diagnostics['sampled']:warnings.append('未取得显示区域，请框选完整数字和单位后重新分析')
-            elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
-            elif not candidates:warnings.append('读到了部分示值，但未找到连续稳定2秒的称量，请检查反光、单位和空载回零过程')
-            elif len(candidates)<9:warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
-            r.update(status='confirming',progress=100,stage='分析完成，请核对视频证据' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy='circle_absent_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
-            apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':duration/2,'candidates':summarize(card_hits)},known,device_codes)
-            # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
-            from backend.domain import grams
-            readings=[]; counts=[0,0,0]
-            for c in candidates:
-                val=grams(c['value'],c['unit'])
-                distances=[abs(val-grams(rule['nominal'],'g'))/grams(rule['nominal'],'g') for rule in r['balance']['rules']]
-                i=distances.index(min(distances))
-                if min(distances)>.1 or counts[i]>=3: continue
-                counts[i]+=1
-                readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
-            r['readings']=readings
-            save(con,r); audit(con,None,'分析完成',ident,{'candidates':len(candidates)})
+        bundle={'candidates':candidates,'diagnostics':diagnostics,'card_observations':card_observations}
+        if result_key:disk_cache.put(result_key,bundle)
+        finish_analysis(ident,bundle,known,device_codes)
     except Exception as exc:
         progress(ident,status='failed',stage='分析失败：'+str(exc),progress=0)
+
+def finish_analysis(ident,bundle,known,device_codes):
+    from backend.identity import card_candidates,summarize,apply_identity_result
+    candidates=bundle['candidates'];diagnostics=bundle['diagnostics']
+    card_hits=[];cards=[]
+    for item in bundle['card_observations']:
+        hits=card_candidates(item['lines'],item['timestamp'],item['width'],known,device_codes)
+        card_hits.extend(hits)
+        if hits:cards.append({'timestamp':item['timestamp'],'lines':item['lines']})
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        r=get_record(con,ident)
+        warnings=[]
+        if not diagnostics['sampled']:warnings.append('未取得显示区域，请框选完整数字和单位后重新分析')
+        elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
+        elif not candidates:warnings.append('读到了部分示值，但未找到连续稳定2秒的称量，请检查反光、单位和空载回零过程')
+        elif len(candidates)<9:warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
+        elif len(candidates)>9:warnings.append(f'找到{len(candidates)}个稳定候选，多于九次，需核对称量分配后处理')
+        r.update(status='confirming',progress=100,stage='分析完成，稳定示值已自动核验' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy='circle_absent_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
+        apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
+        # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
+        from backend.domain import grams
+        readings=[]; counts=[0,0,0]
+        for c in candidates:
+            val=grams(c['value'],c['unit'])
+            distances=[abs(val-grams(rule['nominal'],'g'))/grams(rule['nominal'],'g') for rule in r['balance']['rules']]
+            i=distances.index(min(distances))
+            if min(distances)>.1 or counts[i]>=3: continue
+            counts[i]+=1
+            readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
+        r['readings']=readings
+        verification=auto_accept_readings(r)
+        if candidates:r['stage']=f'分析完成，自动采纳{verification["accepted"]}/9项示值'
+        save(con,r); audit(con,None,'分析完成',ident,{'candidates':len(candidates),'automatic_verification':verification,'performance':diagnostics.get('performance')})
