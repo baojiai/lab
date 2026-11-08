@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.store import DATA
 
 REVISION='rapidocr144-pad12-circle-unit-v1'
+DISPLAY_REVISION=REVISION+'-upright-display'
 
 def cache_key(image,revision):
     from backend.inference_runtime import image_key
@@ -46,6 +47,9 @@ def video_key(record):
     import cv2
     # 空载阈值依赖分度值和最小砝码；规则变更后重新构建稳定候选。
     from decimal import Decimal
-    payload=[REVISION,cv2.__version__,record['sha256'],record['roi'],record['balance']['division'],
+    from backend.domain import stability_mode
+    mode=stability_mode(record['balance'])
+    revision=DISPLAY_REVISION+'-decimal-division-'+mode
+    payload=[revision,cv2.__version__,record['sha256'],record['roi'],record['balance']['division'],
              str(min(Decimal(x['nominal']) for x in record['balance']['rules']))]
     return 'video:'+hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()

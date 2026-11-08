@@ -41,7 +41,7 @@ def test_operator_can_register_balance_and_use_it_without_overwriting():
         writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),10,(320,240))
         for _ in range(30):writer.write(np.full((240,320,3),180,dtype=np.uint8))
         writer.release()
-        uploaded=c.post('/api/records',data={'balance':'ZZ009'},files={'file':('new.mp4',video.read_bytes(),'video/mp4')})
+        uploaded=c.post('/api/records',data={'balance':'ZZ009','auto_analyze':'false'},files={'file':('new.mp4',video.read_bytes(),'video/mp4')})
         assert uploaded.status_code==200,uploaded.text
         r=uploaded.json();assert r['balance']==created
         hits=[]
@@ -143,7 +143,7 @@ def test_identity_and_evidence_guards():
         assert c.post('/api/logout').status_code==200
         assert c.get('/api/me').status_code==401
 
-def test_real_mp4_upload_and_seek():
+def test_real_mp4_upload_and_seek(monkeypatch):
     import cv2
     import numpy as np
     video=DATA/'input-test.mp4'
@@ -156,7 +156,7 @@ def test_real_mp4_upload_and_seek():
     content=video.read_bytes()
     with TestClient(app) as c:
         login(c,'LY001')
-        fields={'balance':'TP001','captured_at':'2026-10-30T10:00','date_reason':'核对原视频信息'}
+        fields={'balance':'TP001','auto_analyze':'false','captured_at':'2026-10-30T10:00','date_reason':'核对原视频信息'}
         invalid=c.post('/api/records',data=fields,files={'file':('bad.mp4',b'not video','video/mp4')})
         assert invalid.status_code==400
         res=c.post('/api/records',data=fields,files={'file':('actual.mp4',content,'video/mp4')})
@@ -174,12 +174,28 @@ def test_real_mp4_upload_and_seek():
         login(c,'LE002')
         assert c.post(f'/api/records/{ident}/analyze',json={'roi':[0,0,1,1]}).status_code==403
 
+        from backend import main, speech, vision
+        from backend.reports import measurement_time
+        def finish_vision(ident):
+            vision.progress(ident,status='confirming',progress=100,stage='识别完成')
+        monkeypatch.setattr(main,'yolo_available',lambda:True)
+        monkeypatch.setattr(main,'speech_available',lambda:True)
+        monkeypatch.setattr(main,'analyze',finish_vision)
+        monkeypatch.setattr(speech,'transcribe_file',lambda *args:[{'start':1,'end':2,'text':'2026年9月10日'}])
+        auto=c.post('/api/records',data={'balance':'TP001'},files={'file':('auto.mp4',content,'video/mp4')}).json()
+        assert auto['status']=='analyzing' and auto['speech']['status']=='running'
+        summary=c.get(f"/api/records/{auto['id']}").json()
+        assert summary['status']=='confirming' and summary['speech']['status']=='completed'
+        assert summary['captured_at']=='2026-09-10' and summary['date_evidence']['source']=='speech_auto'
+        assert measurement_time(summary,{'timestamp':2.5})=='视频 2.5 秒'
+
 def test_spoken_date_parsing_and_subtitles():
     from backend.speech import extract_dates,subtitles
     def seg(text,start=2,end=8):return {'text':text,'start':start,'end':end}
     rows=extract_dates([seg('今天是二零二六年九月十日，下午三点四十五分，开始校验。')])
     assert rows[0]['datetime']=='2026-09-10T15:45'
     assert extract_dates([seg('2026年9月10日')])[0]['datetime'] is None
+    assert extract_dates([seg('2026年9月10日下午3点')])[0]['datetime']=='2026-09-10T15'
     assert extract_dates([seg('2026年2月30日上午9点30分')])==[]
     assert extract_dates([seg('9月10日今天下午3点')])==[]
     assert extract_dates([seg('2026年9月10日，25点70分')])[0]['datetime'] is None
@@ -209,11 +225,11 @@ def test_date_confirmation_and_speech_api(monkeypatch):
         assert c.get('/api/records/speech-date/subtitles?format=srt').status_code==200
         assert c.get('/api/records/speech-date/subtitles?format=vtt').text.startswith('WEBVTT')
         body={'captured_at':'2026-09-10','reason':'回听确认日期','candidate_id':candidate['id']}
-        assert c.put('/api/records/speech-date/date',json=body).status_code==400
+        assert c.put('/api/records/speech-date/date',json=body).json()['captured_at']=='2026-09-10'
         body.update(captured_at='2026-09-10T09:30',reference='utterance')
         response=c.put('/api/records/speech-date/date',json=body)
         assert response.status_code==200,response.text
-        assert response.json()['captured_at']=='2026-09-10T09:29:48'
+        assert response.json()['captured_at']=='2026-09-10T09:30'
         assert response.json()['date_evidence']['source']=='speech'
         login(c,'LE002')
         assert c.put('/api/records/speech-date/date',json=body).status_code==403
@@ -383,7 +399,7 @@ def test_manual_confirmation_rejects_busy_circle_in_evidence_window(monkeypatch)
     import backend.main as main
     import numpy as np
     monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),200,dtype=np.uint8))
-    monkeypatch.setattr(main,'read_display',lambda image:{'indicator':{'status':'present'}})
+    monkeypatch.setattr(main,'read_display',lambda image,mode:{'indicator':{'status':'present'}})
     with TestClient(app) as c:
         login(c,'LY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'busy-manual')
@@ -472,6 +488,20 @@ def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
     r=automatic_record(b);r['balance']['dual']=True
     for row in r['readings']:row['range_confirmed']=False
     assert auto_accept_readings(r)['accepted']==9 and assess(r)=='过程无效'
+
+def test_unit_visible_evidence_requires_the_weight_unit():
+    from backend.acceptance import auto_accept_readings
+    with TestClient(app) as client:
+        login(client,'LY001')
+        balance=next(x for x in client.get('/api/balances').json() if x['code']=='TP001')
+    r=automatic_record(dict(balance,stability_indicator='unit_visible'))
+    r['stability_policy']='unit_visible_v1'
+    for candidate in r['candidates']:
+        candidate['stability_evidence'].update(mode='unit_visible',indicator='present')
+    assert auto_accept_readings(r)['accepted']==9
+    r['candidates'][0]['stability_evidence']['indicator']='unknown'
+    assert auto_accept_readings(r)['accepted']==8
+
 
 def test_auto_verify_api_submit_and_locked_history():
     with TestClient(app) as c:

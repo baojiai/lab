@@ -2,25 +2,33 @@
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import cv2
 import numpy as np
-from backend.domain import StableCollector, parse_reading
-from backend.store import DATA, connect, get_record, save, audit
+from backend.domain import StableCollector, parse_reading, stability_mode, stable_indicator_status
+from backend.store import ROOT, DATA, connect, get_record, save, audit
 from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS
-from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION
+from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION,DISPLAY_REVISION
 from backend.acceptance import auto_accept_readings
 
 _lock = threading.Lock()
 _detector = None
+_detector_path = None
 _ocr_cache=ExactCache(2048)
 _display_cache=ExactCache(1024)
 
-def ocr(image):
-    key=image_key(image,'rapidocr-1.4.4-resize160-pad12-v1')
+def is_unitless_zero(lines):
+    from backend.stability import number_line
+    main=number_line(lines)
+    return bool(main and main['confidence']>=.9 and re.fullmatch(r'[+-]?0\.0+',main['text'].strip()))
+
+def ocr(image, *, auto_rotate=True):
+    revision=REVISION if auto_rotate else DISPLAY_REVISION
+    key=image_key(image,revision)
     cached=_ocr_cache.get(key)
     if cached is not None:return cached
-    disk_key='ocr:'+cache_key(image,REVISION)
+    disk_key='ocr:'+cache_key(image,revision)
     cached=disk_cache.get(disk_key)
     if cached is not None:
         _ocr_cache.put(key,cached)
@@ -30,19 +38,33 @@ def ocr(image):
         scale=min(3,160/image.shape[0])
         image=cv2.resize(image,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC)
     image=cv2.copyMakeBorder(image,12,12,12,12,cv2.BORDER_REPLICATE)
-    result,_=engine_call(image)
+    result,_=engine_call(image,use_cls=auto_rotate)
     lines=[{'box':((np.array(x[0],dtype=float)-12)/scale).tolist(), 'text':x[1], 'confidence':float(x[2])} for x in (result or [])]
     _ocr_cache.put(key,lines)
     disk_cache.put(disk_key,lines)
     return lines
 
-def read_display(image):
-    key=image_key(image,'display-circle-unit-dual-read-v1')
+def read_display(image, mode='circle_absent'):
+    key=image_key(image,mode)
     cached=_display_cache.get(key)
     if cached is not None:return cached
     from backend.stability import number_line,circle_indicator
-    lines=ocr(image);parsed,confidence=reading_from_lines(lines)
+    # 正向拍摄的天平屏幕无需纠正文字方向，七段数字容易被误旋转 180°。
+    lines=ocr(image,auto_rotate=False)
+    parsed,confidence=reading_from_lines(lines,max_overlap=.45 if mode=='unit_visible' else .15)
     unit_recovered=False
+    if mode=='unit_visible' and (not parsed or confidence<.8):
+        main=number_line(lines)
+        if main:
+            h,w=image.shape[:2]
+            x1,x2,y2=int(w*.05),int(w*.94),int(h*.77)
+            if x2>x1 and y2>0:
+                tighter=ocr(image[:y2,x1:x2],auto_rotate=False)
+                recovered,score=reading_from_lines(tighter,max_overlap=.45)
+                if recovered and score>=.8 and recovered[0]==main['text'].strip():
+                    parsed,confidence=recovered,score
+                    unit_recovered=True
+                    lines=[{**line,'box':[[x+x1,y] for x,y in line['box']]} for line in tighter]
     if not parsed:
         main=number_line(lines)
         if main:
@@ -62,8 +84,15 @@ def read_display(image):
                     unit=votes[0][0];score=min(x[1] for x in votes)
                     lines.append({'box':[[x1,y1],[x2,y1],[x2,y2],[x1,y2]],'text':unit,'confidence':score,'source':'独立单位图像复读'})
                     parsed=(main['text'].strip(),unit);confidence=min(main['confidence'],score);unit_recovered=True
-    indicator=circle_indicator(image,lines)
+    if mode=='unit_visible':
+        visible=parsed is not None and confidence>=.8
+        indicator={'status':'present' if visible else 'unknown',
+                   'message':'已读到显示单位，仍需连续稳定2秒' if visible else '未确认数字及其显示单位，暂不能判定稳定'}
+    else:
+        indicator=circle_indicator(image,lines)
     result={'lines':lines,'parsed':parsed,'confidence':confidence,'indicator':indicator,'unit_recovered':unit_recovered}
+    if mode=='unit_visible' and not parsed:
+        result['zero_without_unit']=is_unitless_zero(lines)
     _display_cache.put(key,result)
     return result
 
@@ -73,7 +102,7 @@ def sampled_frames(cap,duration):
         t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
         yield n,t,frame if ok else None
 
-def inspect_sample(item,roi,duration):
+def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None):
     from time import perf_counter
     n,t,frame=item
     if frame is None:return {'n':n,'timestamp':t,'missing':True}
@@ -86,12 +115,17 @@ def inspect_sample(item,roi,duration):
     if selected:
         patch=crop(frame,selected);gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
         readable=float(gray.mean())>25 and float(gray.std())>8
-        display=read_display(patch) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
-    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'timing':{'cards':card_seconds,'display':perf_counter()-started}}
+        display=read_display(patch,mode) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
+    unloaded_hint=False
+    if unload_roi and (not selected or (same_screen(selected,unload_roi) and not display['parsed'] and not display.get('zero_without_unit'))):
+        # 短零值容易漏检。参考框只确认空载，不能提供正式示值或稳定证据。
+        lines=ocr(crop(frame,unload_roi),auto_rotate=False)
+        value,score=reading_from_lines(lines,max_overlap=.45)
+        unloaded_hint=bool(value and score>=.9 and float(value[0])==0) or (not value and is_unitless_zero(lines))
+    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'unloaded_hint':unloaded_hint,'timing':{'cards':card_seconds,'display':perf_counter()-started}}
 
-def reading_from_lines(lines):
+def reading_from_lines(lines, *, max_overlap=.15):
     """单位可能是独立OCR框：只合并同行、右侧且相邻的数值与单位。"""
-    import re
     values=[]
     for line in lines:
         parsed=parse_reading(line['text'])
@@ -104,7 +138,9 @@ def reading_from_lines(lines):
         for unit in lines:
             if unit['text'].strip().lower() not in ('g','mg'): continue
             ub=np.array(unit['box'])
-            if 0<=ub[:,0].min()-x2<=h*5 and abs(ub[:,1].mean()-y)<=h:
+            gap=ub[:,0].min()-x2
+            # OCR 框的边缘可能略有重叠，单位仍须位于数字右侧。
+            if -max_overlap*h<=gap<=h*5 and ub[:,0].mean()>x2 and abs(ub[:,1].mean()-y)<=h:
                 units.append(unit)
         if len(units)==1:
             values.append(((line['text'].strip(),units[0]['text'].strip().lower()),min(line['confidence'],units[0]['confidence'])))
@@ -121,58 +157,116 @@ def frame_at(path, timestamp):
     finally:
         cap.release()
 
-def detect(frame):
-    """接受官方 YOLOv5 导出的未含 NMS ONNX: [1,N,5+nc]，类别0为显示框。"""
-    global _detector
-    path=os.getenv('YOLO_ONNX_PATH')
-    if not path:
+def detector_path():
+    configured = os.getenv('YOLO_ONNX_PATH')
+    path = Path(configured) if configured else ROOT/'models'/'balance_display.onnx'
+    return path.resolve() if path.is_file() else None
+
+def detector_session():
+    global _detector, _detector_path
+    path = detector_path()
+    if path is None:
         return None
     with _lock:
-        if _detector is None:
+        if _detector is None or _detector_path != path:
             import onnxruntime as ort
-            _detector=ort.InferenceSession(path,providers=['CPUExecutionProvider'])
-        size=640
-        h,w=frame.shape[:2]
-        ratio=min(size/w,size/h)
-        rw,rh=round(w*ratio),round(h*ratio)
-        left,top=(size-rw)//2,(size-rh)//2
-        canvas=np.full((size,size,3),114,dtype=np.uint8)
-        canvas[top:top+rh,left:left+rw]=cv2.resize(frame,(rw,rh))
-        tensor=canvas[:,:,::-1].transpose(2,0,1)[None].astype(np.float32)/255
-        out=_detector.run(None,{_detector.get_inputs()[0].name:tensor})[0]
-    if out.ndim!=3 or out.shape[2]<6:
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            session = ort.InferenceSession(path.read_bytes(), sess_options=options, providers=['CPUExecutionProvider'])
+            inputs = session.get_inputs()
+            shape = inputs[0].shape if len(inputs) == 1 else ()
+            if len(shape) != 4 or any(isinstance(d, int) and d != n for d,n in zip(shape,(1,3,640,640))) or inputs[0].type != 'tensor(float)':
+                raise ValueError('模型输入需为 FP32 [1,3,640,640]')
+            outputs = session.get_outputs()
+            if not outputs or len(outputs[0].shape) != 3:
+                raise ValueError('模型输出需为未执行 NMS 的 YOLOv5 检测张量')
+            _detector, _detector_path = session, path
+        return _detector
+
+def detect(frame):
+    """YOLOv5 原始输出 [1,N,5+nc]，取类别 0 的最佳框。"""
+    session = detector_session()
+    if session is None:
+        return None
+    size=640
+    h,w=frame.shape[:2]
+    ratio=min(size/w,size/h)
+    rw,rh=max(1,round(w*ratio)),max(1,round(h*ratio))
+    left,top=(size-rw)//2,(size-rh)//2
+    canvas=np.full((size,size,3),114,dtype=np.uint8)
+    canvas[top:top+rh,left:left+rw]=cv2.resize(frame,(rw,rh))
+    tensor=canvas[:,:,::-1].transpose(2,0,1)[None].astype(np.float32)/255
+    out=session.run(None,{session.get_inputs()[0].name:tensor})[0]
+    if out.ndim!=3 or out.shape[0]!=1 or not out.shape[1] or out.shape[2]<6:
         raise ValueError('模型输出不兼容：需要 YOLOv5 [1,N,5+类别数]')
     rows=out[0]
     scores=rows[:,4]*rows[:,5]
-    idx=int(np.argmax(scores))
-    if scores[idx]<.5:
+    idx=int(np.argmax(np.where(np.isfinite(scores),scores,-np.inf)))
+    # 本地 num 权重只标注数字，验收时须同时检查 OCR 单位和圆圈。
+    number_box = session.get_modelmeta().custom_metadata_map.get('roi_kind') == 'number'
+    if not np.isfinite(scores[idx]) or scores[idx] < (.25 if number_box else .5):
         return None
     x,y,bw,bh=rows[idx,:4]
-    x1,y1=max(0,(x-bw/2-left)/ratio),max(0,(y-bh/2-top)/ratio)
-    x2,y2=min(w,(x+bw/2-left)/ratio),min(h,(y+bh/2-top)/ratio)
-    return [float(x1/w),float(y1/h),float(x2/w),float(y2/h)] if x2>x1 and y2>y1 else None
+    if not np.isfinite([x,y,bw,bh]).all() or min(bw,bh)<=0:
+        return None
+    pad_left,pad_right,pad_top,pad_bottom=(1.55*bh,2.45*bh,.55*bh,.9*bh) if number_box else (0,0,0,0)
+    x1,y1=max(0,(x-bw/2-pad_left-left)/ratio),max(0,(y-bh/2-pad_top-top)/ratio)
+    x2,y2=min(w,(x+bw/2+pad_right-left)/ratio),min(h,(y+bh/2+pad_bottom-top)/ratio)
+    if x2<=x1 or y2<=y1:
+        return None
+    roi = [float(x1/w), float(y1/h), float(x2/w), float(y2/h)]
+    if number_box:
+        # 对边界小幅吸附，避免固定机位下检测框抖动改变 OCR 裁剪。
+        for i, axis_length in enumerate((w,h,w,h)):
+            aligned = round(roi[i]*20)/20
+            if abs(aligned-roi[i])*axis_length*ratio <= .4*bh:
+                roi[i] = aligned
+    return roi
 
 def crop(frame, roi):
     h,w=frame.shape[:2]
     x1,y1,x2,y2=roi
     return frame[int(y1*h):max(int(y1*h)+1,int(y2*h)),int(x1*w):max(int(x1*w)+1,int(x2*w))]
 
-def preview_reading(path,timestamp,roi):
+def same_screen(first, second):
+    return (max(abs(first[i]-second[i]) for i in (1,3))<=.03
+            and abs((first[0]+first[2])-(second[0]+second[2]))<=.2)
+
+def unload_reference_roi(cap,duration):
+    boxes=[]
+    for fraction in (.05,.25,.45,.65,.85):
+        cap.set(cv2.CAP_PROP_POS_MSEC,min(duration/3,120)*fraction*1000)
+        ok,frame=cap.read()
+        box=detect(frame) if ok else None
+        if box:boxes.append(box)
+    # 至少三帧支持近似相同的屏幕位置，再在检测空缺时补查。
+    groups=[[box for box in boxes if same_screen(box,reference)] for reference in boxes]
+    group=max(groups,key=len,default=[])
+    if len(group)<3:return None
+    roi=np.median(group,axis=0).tolist()
+    roi[0]=min(box[0] for box in group)
+    return roi
+
+def preview_reading(path,timestamp,roi,mode='circle_absent'):
     import base64
-    patch=crop(frame_at(path,timestamp),roi)
+    frame=frame_at(path,timestamp)
+    roi=roi if roi is not None else detect(frame)
+    if roi is None:
+        raise ValueError('当前画面未定位到示值区域，请切换到清晰画面或手动框选')
+    patch=crop(frame,roi)
     gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
     readable=float(gray.mean())>25 and float(gray.std())>8
-    result=read_display(patch)
+    result=read_display(patch,mode)
     lines=result['lines'];parsed=result['parsed'];confidence=result['confidence'];indicator=result['indicator']
     warnings=[]
     if not readable:warnings.append('画面偏暗或对比度不足，请选择清晰的显示画面')
-    if indicator['status']=='present':warnings.append('左上方圆圈仍在：当前只能试读数字，不可采集为稳定称量；需圆圈消失后连续稳定2秒')
+    if mode=='circle_absent' and indicator['status']=='present':warnings.append('左上方圆圈仍在：当前只能试读数字，不可采集为稳定称量；需圆圈消失后连续稳定2秒')
     elif indicator['status']=='unknown':warnings.append(indicator['message'])
     if not parsed:warnings.append('未读到完整数字与g/mg单位，请确保选框包含全部数字、小数点和右侧单位')
     elif confidence<.8:warnings.append('识别可信度偏低，请调整选框或更换画面')
     if parsed and abs(float(parsed[0]))==0:warnings.append('当前为空载零值，建议选择放入砝码后的画面检查选框')
     ok,buf=cv2.imencode('.jpg',patch)
-    return {'lines':lines,'reading':{'value':parsed[0],'unit':parsed[1]} if parsed else None,'confidence':confidence,'warnings':warnings,'image':'data:image/jpeg;base64,'+base64.b64encode(buf.tobytes()).decode(),'readable':readable,'indicator':indicator,'unit_recovered':result['unit_recovered'],'eligible_for_stability_window':bool(parsed and confidence>=.8 and readable and indicator['status']=='absent'),'single_frame_is_measurement':False}
+    return {'roi':roi,'lines':lines,'reading':{'value':parsed[0],'unit':parsed[1]} if parsed else None,'confidence':confidence,'warnings':warnings,'image':'data:image/jpeg;base64,'+base64.b64encode(buf.tobytes()).decode(),'readable':readable,'indicator':indicator,'unit_recovered':result['unit_recovered'],'eligible_for_stability_window':bool(parsed and confidence>=.8 and readable and indicator['status']==stable_indicator_status(mode)),'single_frame_is_measurement':False}
 
 def progress(ident, **fields):
     with connect() as con:
@@ -193,6 +287,8 @@ def analyze(ident):
                     device_codes[b['code']]=b['code'];device_codes[b['unique']]=b['code']
         from time import perf_counter
         started=perf_counter()
+        mode=stability_mode(r['balance'])
+        stable_status=stable_indicator_status(mode)
         known={x['code'] for x in users}
         result_key=video_key(r)
         bundle=disk_cache.get(result_key) if result_key else None
@@ -209,18 +305,19 @@ def analyze(ident):
             cap.release()
             raise ValueError('视频无法解码或超过两小时限制')
         progress(ident,duration=duration,stage='正在读取开头的人员编号与天平编号',progress=2)
-        import re
         from decimal import Decimal
-        divisions=[Decimal(x) for x in re.findall(r'\d+(?:\.\d+)?',r['balance']['division'])]
+        divisions=[Decimal(x) for x in re.findall(r'\d+(?:\.\d+)?|\.\d+',r['balance']['division'])]
         smallest=min(Decimal(x['nominal']) for x in r['balance']['rules'])
         zero_tolerance=min(max(divisions)*Decimal('.002'),smallest*Decimal('.001')) if divisions else Decimal('0')
         from backend.identity import card_candidates,summarize,apply_identity_result
         card_observations=[];candidates=[];collector=StableCollector(zero_tolerance=zero_tolerance)
+        last_unitless_zero=-2
         diagnostics={'sampled':0,'readable_frames':0,'parsed_frames':0,'unparsed_frames':0,'zero_frames':0,'busy_circle_frames':0,'indicator_unknown_frames':0,'samples':[],'stage_seconds':{'cards':0,'display':0}}
         known={x['code'] for x in users}
         try:
             from time import perf_counter
-            inspect=lambda item:inspect_sample(item,r.get('roi'),duration)
+            unload_roi=unload_reference_roi(cap,duration) if mode=='unit_visible' and not r.get('roi') else None
+            inspect=lambda item:inspect_sample(item,r.get('roi'),duration,mode,unload_roi)
             for observation in ordered_map(inspect,sampled_frames(cap,duration)):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
@@ -231,26 +328,33 @@ def analyze(ident):
                     lines=observation['card_lines']
                     card_observations.append({'timestamp':t,'width':observation['width'],'lines':lines})
                 roi=observation['roi']
+                display=observation['display'] or {}
+                unitless_zero=observation['unloaded_hint'] or display.get('zero_without_unit',False)
+                unloaded=unitless_zero and t-last_unitless_zero<=.8
+                if unitless_zero:last_unitless_zero=t
+                if not roi:
+                    collector.feed(t,None,unloaded=unloaded)
                 if roi:
                     display=observation['display'];readable=observation['readable']
                     lines=display['lines'];parsed=display['parsed'];confidence=display['confidence'];indicator=display['indicator']
                     diagnostics['sampled']+=1
                     diagnostics['readable_frames']+=int(readable)
                     diagnostics['parsed_frames' if parsed else 'unparsed_frames']+=1
-                    diagnostics['busy_circle_frames']+=int(indicator['status']=='present')
+                    diagnostics['busy_circle_frames']+=int(mode=='circle_absent' and indicator['status']=='present')
                     diagnostics['indicator_unknown_frames']+=int(indicator['status']=='unknown')
                     if parsed and abs(Decimal(parsed[0])/(1000 if parsed[1]=='mg' else 1))<=zero_tolerance:diagnostics['zero_frames']+=1
                     if n%20==0 and len(diagnostics['samples'])<30:
                         diagnostics['samples'].append({'timestamp':t,'texts':[x['text'] for x in lines],'parsed':parsed,'confidence':confidence,'indicator':indicator['status']})
-                    found=collector.feed(t,parsed,confidence,readable,instrument_stable=indicator['status']=='absent')
+                    # 单位未亮时，连续两帧精确零值只用于确认卸载，不可作为称量示值。
+                    found=collector.feed(t,parsed,confidence,readable,instrument_stable=indicator['status']==stable_status,unloaded=unloaded)
                     if found:
                         found['id']=f'auto-{len(candidates)+1}'
-                        found['source']='圆圈消失且OCR示值连续稳定2秒'
-                        found['stability_evidence']={'mode':'circle_absent','status':'verified','window_seconds':2,'window_start':round(t-2,3),'window_end':t,'indicator':'absent'}
+                        found['source']=('单位可见' if mode=='unit_visible' else '圆圈消失')+'且OCR示值连续稳定2秒'
+                        found['stability_evidence']={'mode':mode,'status':'verified','window_seconds':2,'window_start':round(t-2,3),'window_end':t,'indicator':stable_status}
                         found['roi']=roi
                         candidates.append(found)
                 if n%10==0:
-                    progress(ident,progress=min(97,round(100*t/duration)),stage='正在识别稳定示值' if roi else '未配置显示区域，正在核对开头编号')
+                    progress(ident,progress=min(97,round(100*t/duration)),stage='正在识别稳定示值' if roi else '当前画面未定位到示值区域，继续分析')
             diagnostics['performance']={'workers':WORKERS,'elapsed_seconds':round(perf_counter()-started,3),'ocr_cache':_ocr_cache.info(),'display_cache':_display_cache.info()}
         finally:
             cap.release()
@@ -272,12 +376,12 @@ def finish_analysis(ident,bundle,known,device_codes):
         con.execute('BEGIN IMMEDIATE')
         r=get_record(con,ident)
         warnings=[]
-        if not diagnostics['sampled']:warnings.append('未取得显示区域，请框选完整数字和单位后重新分析')
+        if not diagnostics['sampled']:warnings.append('未定位到示值区域，请框选完整显示区和单位后重新分析')
         elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
         elif not candidates:warnings.append('读到了部分示值，但未找到连续稳定2秒的称量，请检查反光、单位和空载回零过程')
         elif len(candidates)<9:warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
         elif len(candidates)>9:warnings.append(f'找到{len(candidates)}个稳定候选，多于九次，需核对称量分配后处理')
-        r.update(status='confirming',progress=100,stage='分析完成，稳定示值已自动核验' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy='circle_absent_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
+        r.update(status='confirming',progress=100,stage='分析完成' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy=stability_mode(r['balance'])+'_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
         apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
         # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
         from backend.domain import grams
@@ -291,5 +395,5 @@ def finish_analysis(ident,bundle,known,device_codes):
             readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
         r['readings']=readings
         verification=auto_accept_readings(r)
-        if candidates:r['stage']=f'分析完成，自动采纳{verification["accepted"]}/9项示值'
+        if candidates:r['stage']=f'分析完成，识别{len(candidates)}个候选，填入{len(readings)}/9项，自动采纳{verification["accepted"]}/9项'
         save(con,r); audit(con,None,'分析完成',ident,{'candidates':len(candidates),'automatic_verification':verification,'performance':diagnostics.get('performance')})

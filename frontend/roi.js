@@ -2,9 +2,16 @@
 export function openRoiDialog(r,ui){
  const {$,modal,api,navigate,on,esc}=ui;
  const canAnalyze=!(r.readings.length&&r.analyzed_at);
+ const canRefreshBalance=canAnalyze&&r.analyzed_at&&!r.readings.length;
+ const unitMode=r.balance.stability_indicator==='unit_visible';
  const initialTime=Math.min(35,r.duration/2);
- modal.innerHTML=`<h2>框选天平显示区域</h2><p class="muted">请包含全部数字、小数点、右侧g/mg单位及数字左上方的圆圈区域。单帧试读只检查画面；正式采集需圆圈消失后读数连续稳定2秒。</p><div class="toolbar"><div><label>画面时间（秒）</label><input id="roi-time" type="number" min="0" max="${r.duration-.1}" step="0.1" value="${initialTime.toFixed(1)}"></div><button id="roi-load">切换画面</button></div><div class="roi-wrap" style="max-width:100%;margin:auto"><img id="roi-img" style="width:100%;height:auto;max-height:none;display:block" src="/api/records/${r.id}/frame?t=${initialTime}"><canvas id="roi-canvas" style="touch-action:none"></canvas></div><div id="roi-status" class="section-note">尚未框选</div><div class="actions"><button id="roi-preview">单帧试读</button></div><div id="roi-preview-result"></div><div class="dialog-footer"><button id="roi-cancel">稍后分析</button><button id="roi-auto">自动定位显示区域</button><button id="roi-start" class="primary">使用框选区域开始分析</button></div>`;
+ modal.innerHTML=`<h2>框选天平显示区域</h2><p class="muted">请包含全部数字、小数点、右侧g/mg单位${unitMode?'':'及数字左上方的圆圈区域'}。单帧试读只检查画面，正式采集需按天平规则连续稳定2秒。</p><div class="toolbar"><div><label>画面时间（秒）</label><input id="roi-time" type="number" min="0" max="${r.duration-.1}" step="0.1" value="${initialTime.toFixed(1)}"></div><button id="roi-load">切换画面</button></div><div class="roi-wrap" style="max-width:100%;margin:auto"><img id="roi-img" style="width:100%;height:auto;max-height:none;display:block" src="/api/records/${r.id}/frame?t=${initialTime}"><canvas id="roi-canvas" style="touch-action:none"></canvas></div><div id="roi-status" class="section-note">尚未框选</div><div class="actions"><button id="roi-preview">单帧试读</button></div><div id="roi-preview-result"></div><div class="dialog-footer"><button id="roi-cancel">稍后分析</button><button id="roi-auto">自动定位显示区域</button><button id="roi-start" class="primary">使用框选区域开始分析</button></div>`;
  modal.showModal();
+ if(canRefreshBalance){
+  const refresh=document.createElement('label');
+  refresh.innerHTML='<input id="roi-refresh-balance" type="checkbox"> 使用天平清单中最新的砝码与稳定判定规则';
+  $('.dialog-footer').before(refresh);
+ }
  if(!canAnalyze){
   $('#roi-start').disabled=true;$('#roi-start').textContent='已有识别结果，仅支持试读';
   $('#roi-auto').disabled=true;
@@ -36,20 +43,32 @@ export function openRoiDialog(r,ui){
  canvas.onpointermove=draw;
  canvas.onpointerup=e=>{draw(e);start=null};
  on('#roi-load','click',()=>{const t=+$('#roi-time').value;if(!(t>=0&&t<r.duration))throw Error('请选择视频范围内的时间');previewed=false;img.src=`/api/records/${r.id}/frame?t=${t}`;$('#roi-preview-result').innerHTML=''});
- async function preview(){
-  if(!roi||roi[2]-roi[0]<.01||roi[3]-roi[1]<.01)throw Error('请先框选完整数字和单位');
+ const refreshBalance=()=>!!$('#roi-refresh-balance')?.checked;
+ if(canRefreshBalance)on('#roi-refresh-balance','change',()=>{previewed=false;$('#roi-preview-result').innerHTML=''});
+ async function preview(automatic=false){
+  if(!automatic&&(!roi||roi[2]-roi[0]<.01||roi[3]-roi[1]<.01))throw Error('请先框选完整数字和单位');
   const b=$('#roi-preview');b.disabled=true;$('#roi-preview-result').textContent='正在试读当前帧…';
   try{
-   const result=await api(`/records/${r.id}/ocr-preview`,'POST',{roi,timestamp:+$('#roi-time').value});
+   const result=await api(`/records/${r.id}/ocr-preview`,'POST',{roi:automatic?null:roi,timestamp:+$('#roi-time').value,refresh_balance:refreshBalance()});
+   if(automatic){roi=result.roi;render()}
    previewed=!!result.reading&&result.confidence>=.8&&result.readable&&result.indicator?.status!=='unknown';
-   const circle=result.indicator?.status;
-   $('#roi-preview-result').innerHTML=`<div class="notice ${previewed&&circle==='absent'?'':'warn'}" style="margin-top:15px"><strong>${result.reading?'画面数字（仅试读）：'+esc(result.reading.value)+' '+esc(result.reading.unit):'未读到完整示值与单位'}</strong><p><strong>${circle==='present'?'圆圈仍在：当前帧不允许采集':circle==='absent'?'未检测到圆圈：仍需后续连续2秒稳定验证':'稳定符号区域无法确认'}</strong></p><img alt="实际送入识别的裁剪画面" src="${result.image}" style="display:block;max-width:100%;max-height:160px"><p class="section-note">识别文字：${result.lines.map(x=>esc(x.text)).join(' / ')||'未识别到文字'}${result.unit_recovered?' · 单位已通过独立图像复读确认':''}</p>${result.warnings.map(x=>`<p>${esc(x)}</p>`).join('')}<p class="section-note">本次单帧试读不会写入称量记录；开始整段分析后，只采集圆圈消失且读数持续稳定2秒的窗口。</p></div>`;
+   const indicator=result.indicator;
+   $('#roi-preview-result').innerHTML=`<div class="notice ${result.eligible_for_stability_window?'':'warn'}" style="margin-top:15px"><strong>${result.reading?'画面数字（仅试读）：'+esc(result.reading.value)+' '+esc(result.reading.unit):'未读到完整示值与单位'}</strong><p><strong>${esc(indicator?.message||'稳定状态无法确认')}</strong></p><img alt="实际送入识别的裁剪画面" src="${result.image}" style="display:block;max-width:100%;max-height:160px"><p class="section-note">识别文字：${result.lines.map(x=>esc(x.text)).join(' / ')||'未识别到文字'}${result.unit_recovered?' · 单位已通过复读确认':''}</p>${result.warnings.map(x=>`<p>${esc(x)}</p>`).join('')}<p class="section-note">本次单帧试读不会写入称量记录；开始整段分析后，只采集满足该天平稳定条件且读数持续稳定2秒的窗口。</p></div>`;
    return previewed;
   }finally{b.disabled=false}
  }
- on('#roi-preview','click',preview);
+ const autoPreview=document.createElement('button');
+ autoPreview.type='button';autoPreview.id='roi-auto-preview';autoPreview.textContent='自动框选并试读当前帧';
+ $('#roi-preview').after(autoPreview);
+ on('#roi-preview','click',()=>preview());
+ on('#roi-auto-preview','click',async()=>{
+  autoPreview.disabled=true;
+  try{await preview(true)}catch(error){$('#roi-preview-result').textContent=error.message}
+  finally{autoPreview.disabled=false}
+ });
  on('#roi-cancel','click',()=>modal.close());
- async function launch(box){await api(`/records/${r.id}/analyze`,'POST',{roi:box});modal.close();await navigate('detail',r.id)}
+ async function launch(box){await api(`/records/${r.id}/analyze`,'POST',{roi:box,refresh_balance:refreshBalance()});modal.close();await navigate('detail',r.id)}
  on('#roi-start','click',async()=>{if(!previewed&&!await preview())throw Error('当前框选未通过试读，请调整到数字和单位都完整后再分析');await launch(roi)});
+ $('#roi-auto').textContent='整段自动定位并分析';
  on('#roi-auto','click',async()=>{const h=await api('/health');if(!h.yolo)throw Error('自动定位暂不可用，请手动框选并单帧试读');await launch(null)});
 }

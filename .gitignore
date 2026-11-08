@@ -26,6 +26,7 @@ htmlcov/
 /*.pptx
 /*.xlsx
 /客户部分需求.txt
+/yolov5_results.rar
 
 # 本机一次性验证脚本读取本地账号和记录，不作为部署内容发布。
 /scripts/*_live.py

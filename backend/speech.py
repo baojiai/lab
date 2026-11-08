@@ -1,4 +1,4 @@
-"""本地语音转写及确定性日期提取。识别结果只作候选，不自动改写业务记录。"""
+"""本地语音转写，保留口述日期的实际精度与原文证据。"""
 from datetime import datetime
 import hashlib
 import os
@@ -46,19 +46,21 @@ def extract_dates(segments):
             try: day=datetime(*map(int,match.group(1,2,3)))
             except ValueError: continue
             tail=text[match.end():match.end()+50]
-            clock=re.search(r'(凌晨|早上|上午|中午|下午|晚上|晚间)?\s*(\d{1,2})\s*(?:点|时|:)\s*(?:(\d{1,2})\s*分?|([半整]))',tail)
-            value=None
+            clock=re.match(r'[\s，,。]*(凌晨|早上|上午|中午|下午|晚上|晚间)?\s*(\d{1,2})\s*(点|时|:)\s*(?:(\d{1,2})(?!\d)\s*分?|([半整]))?',tail)
+            value=None;precision='date'
             if clock:
-                h=int(clock[2]);m=int(clock[3]) if clock[3] else (30 if clock[4]=='半' else 0)
+                h=int(clock[2]);m=int(clock[4]) if clock[4] else (30 if clock[5]=='半' else 0)
                 period=clock[1]
                 valid_period=not period or 0<=h<=12
                 if period in ('中午','下午','晚上','晚间') and h<12:h+=12
                 if period in ('凌晨','早上','上午') and h==12:h=0
-                if valid_period and h<24 and m<60:value=day.replace(hour=h,minute=m).isoformat(timespec='minutes')
+                if valid_period and h<24 and m<60 and (clock[3]!=':' or clock[4]):
+                    precision='minute' if clock[4] or clock[5]=='半' else 'hour'
+                    value=day.replace(hour=h,minute=m).isoformat(timespec='minutes' if precision=='minute' else 'hours')
             key=(day.date().isoformat(),value)
             if key in seen:continue
             seen.add(key)
-            item={'id':hashlib.sha256(f'{i}:{key}'.encode()).hexdigest()[:12],'date':day.date().isoformat(),'datetime':value,'precision':'minute' if value else 'date','timestamp':seg['start'],'end':group[-1]['end'],'text':original,'warning':'语音识别仅作候选；请回听确认日期、时分及其与视频起点的关系。'}
+            item={'id':hashlib.sha256(f'{i}:{key}'.encode()).hexdigest()[:12],'date':day.date().isoformat(),'datetime':value,'precision':precision,'timestamp':seg['start'],'end':group[-1]['end'],'text':original}
             result.append(item)
     # 同一证据已有完整时分时，去掉重复的仅日期候选。
     return [x for x in result if x['datetime'] or not any(y['datetime'] and y['date']==x['date'] and abs(y['timestamp']-x['timestamp'])<=30 for y in result)]
@@ -113,7 +115,16 @@ def transcribe_record(ident):
     try:
         with connect() as con:r=get_record(con,ident)
         rows=transcribe_file(DATA/'videos'/r['video'],lambda p:progress(ident,progress=min(p,99),message='正在本地识别视频语音'))
-        progress(ident,status='completed',progress=100,message='语音转写完成，请回听核对',segments=rows,candidates=extract_dates(rows),completed_at=now())
-        with connect() as con:audit(con,None,'本地语音转写完成',ident,{'segments':len(rows)})
+        candidates=extract_dates(rows)
+        with connect() as con:
+            con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
+            r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,completed_at=now())
+            adopted=None
+            if not r.get('captured_at') and len(candidates)==1:
+                candidate=candidates[0]
+                adopted=candidate['datetime'] or candidate['date']
+                r.update(captured_at=adopted,date_confirmed=True,date_reason='从视频口述自动提取，可在汇总中核对',
+                         date_evidence={'source':'speech_auto','candidate':candidate,'reference':'spoken','precision':candidate['precision']})
+            save(con,r);audit(con,None,'本地语音转写完成',ident,{'segments':len(rows),'adopted_date':adopted})
     except Exception as e:
         progress(ident,status='failed',message='语音识别失败：'+str(e),progress=0)

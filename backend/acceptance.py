@@ -1,7 +1,7 @@
 """自动采纳有完整稳定证据的示值，保留人工修正及来源，不冒充人工确认。"""
 from collections import Counter
 from math import isfinite
-from backend.domain import grams
+from backend.domain import grams, stability_mode, stable_indicator_status
 
 POLICY='stable_ocr_v1'
 
@@ -12,6 +12,7 @@ def auto_accept_readings(record):
     slots=Counter((x['rule_index'],x['repeat']) for x in rows)
     ids=Counter(x.get('candidate_id') for x in rows)
     by_id={x['id']:x for x in candidates}
+    mode=stability_mode(record['balance'])
     # 多余候选可能意味着误分组或重复称量，不静默丢弃后自动确认。
     unambiguous=len(candidates)==9 and len(rows)==9 and all(counts[i]==3 for i in range(3))
     accepted=0
@@ -24,9 +25,9 @@ def auto_accept_readings(record):
             start,end=float(proof['window_start']),float(proof['window_end'])
             timestamp=float(c['timestamp']);confidence=float(c['confidence'])
             valid=(unambiguous and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
-                   and record.get('stability_policy')=='circle_absent_v1'
-                   and proof.get('mode')=='circle_absent' and proof.get('status')=='verified'
-                   and proof.get('indicator')=='absent' and end-start>=2-1e-6
+                   and record.get('stability_policy')==mode+'_v1'
+                   and proof.get('mode')==mode and proof.get('status')=='verified'
+                   and proof.get('indicator')==stable_indicator_status(mode) and end-start>=2-1e-6
                    and all(isfinite(x) for x in (start,end,timestamp,confidence))
                    and 0<=start<end<=record['duration'] and abs(end-timestamp)<1e-6
                    and confidence>=.8 and grams(c['value'],c['unit'])!=0

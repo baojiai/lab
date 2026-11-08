@@ -20,6 +20,14 @@ def font():
             pdfmetrics.registerFont(TTFont('Chinese',str(p),subfontIndex=0)); return
     raise ValueError('缺少中文字体，请设置PDF_FONT指向中文TrueType字体')
 
+def measurement_time(record, reading):
+    captured=record['captured_at']
+    evidence=record.get('date_evidence',{})
+    if len(captured)<16 or evidence.get('reference') in ('spoken','reported'):
+        return f"视频 {reading['timestamp']:.1f} 秒"
+    timestamp=datetime.fromisoformat(captured)+timedelta(seconds=reading['timestamp'])
+    return timestamp.strftime('%Y-%m-%d %H:%M')
+
 def generate_report(kind, rows, balances):
     font()
     if kind=='daily' and len(rows)>1:
@@ -52,8 +60,7 @@ def generate_report(kind, rows, balances):
                 values=[]
                 for x in sorted(r['readings'],key=lambda x:x['repeat']):
                     if x['rule_index']==i:
-                        t=datetime.fromisoformat(r['captured_at'])+timedelta(seconds=x['timestamp'])
-                        values.append(f"第{x['repeat']}次 {x['value']}{x['unit']} / {t:%Y-%m-%d %H:%M}")
+                        values.append(f"第{x['repeat']}次 {x['value']}{x['unit']} / {measurement_time(r,x)}")
                 data.append([r['captured_at'][:16]+' / '+r['balance']['code'],rule['nominal'],'; '.join(values) or '缺失',r['conclusion'],r['operator_name']+' / '+r['review']['name']])
         story.append(table(data,[110,55,185,60,70]))
         for r in rows:
@@ -68,9 +75,8 @@ def generate_report(kind, rows, balances):
             for j in range(1,4):
                 x=next((x for x in r['readings'] if x['rule_index']==i and x['repeat']==j),None)
                 if x:
-                    t=datetime.fromisoformat(r['captured_at'])+timedelta(seconds=x['timestamp'])
                     g=grams(x['value'],x['unit']); ok=grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g')
-                    data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),t.strftime('%Y-%m-%d %H:%M'),'符合' if ok else '超限'])
+                    data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),measurement_time(r,x),'符合' if ok else '超限'])
                 else: data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],'缺失','—','—','无效'])
         story.extend([table(data,[60,115,75,65,110,55]),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),Image(str(DATA/'signatures'/r['review']['signature']),width=100,height=38,kind='proportional'),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('记录编号：'+r['id']),p('原视频 SHA256：'+r['sha256']),p(r.get('template',{}).get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
     def footer(canvas,doc):

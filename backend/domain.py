@@ -2,6 +2,12 @@
 from decimal import Decimal, InvalidOperation
 import re
 
+def stability_mode(balance):
+    return balance.get('stability_indicator', 'circle_absent')
+
+def stable_indicator_status(mode):
+    return 'present' if mode == 'unit_visible' else 'absent'
+
 def grams(value, unit):
     if unit not in ('g', 'mg'):
         raise ValueError('单位必须为 g 或 mg')
@@ -32,7 +38,7 @@ def assess(record):
     abnormal = False
     for row in rows:
         rule = record['balance']['rules'][row['rule_index']]
-        if record.get('stability_policy')=='circle_absent_v1' and row.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):
+        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):
             return '过程无效'
         if not row.get('confirmed') or not row.get('evidence_confirmed') or not row.get('range_confirmed'):
             return '过程无效'
@@ -58,7 +64,7 @@ def assessment_issues(record):
             label=f'{record["balance"]["rules"][i]["nominal"]}g 第{j}次'
             if len(matches)!=1:issues.append(label+'缺失或重复');continue
             x=matches[0]
-            if record.get('stability_policy')=='circle_absent_v1' and x.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):issues.append(label+'缺少有效稳定窗口')
+            if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):issues.append(label+'缺少有效稳定窗口')
             if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
             if not x.get('range_confirmed'):issues.append(label+'需核对双量程切换')
             if grams(x['value'],x['unit'])==0:issues.append(label+'为空载零值')
@@ -75,7 +81,10 @@ class StableCollector:
         self.last = -1
         self.armed = True
 
-    def feed(self, timestamp, parsed, confidence=0, readable=True, instrument_stable=True):
+    def feed(self, timestamp, parsed, confidence=0, readable=True, instrument_stable=True, unloaded=False):
+        if unloaded:
+            self.armed = True
+            parsed = None
         if not readable or not parsed or confidence < .8 or not instrument_stable:
             self.key = None
             self.last = timestamp
