@@ -1,12 +1,14 @@
 import os
 from pathlib import Path
 import copy
+import json
 import io
 import tempfile
 test_root=Path(__file__).resolve().parent.parent/'tmp'
 test_root.mkdir(exist_ok=True)
 os.environ['BALANCE_DATA']=tempfile.mkdtemp(prefix='balance-test-',dir=test_root)
 os.environ['BALANCE_INITIAL_PASSWORD']='TestPassword123!'
+os.environ['BALANCE_DISABLE_SCHEDULER']='1'
 from fastapi.testclient import TestClient
 from backend.main import app
 from backend.store import connect, save, DATA
@@ -136,6 +138,10 @@ def test_workflow_permissions_lock_and_reports():
         detail=c.get('/api/records/test1').json()
         assert detail['readings'][0]['original']['value']=='200'
         assert any(x['action']=='退回修改' for x in detail['audit'])
+        exported=next(json.loads(x['detail'])['file'] for x in detail['audit'] if x['action']=='导出记录报告' and json.loads(x['detail'])['kind']=='daily')
+        assert c.get('/api/report-files/'+exported).status_code==200
+        login(c,'LE002')
+        assert c.get('/api/report-files/'+exported).status_code==403
 
 def test_identity_and_evidence_guards():
     with TestClient(app) as c:
@@ -679,3 +685,75 @@ def test_legacy_manual_evidence_migration_preserves_locked_records():
     assert editable['conclusion']=='过程无效'
     assert locked['readings'][0]['stability_evidence']['status']=='operator_confirmed'
     assert locked['conclusion']=='校验有效'
+
+
+def test_verified_backup_restore_and_tamper_detection(tmp_path):
+    import sqlite3,json
+    from backend.backup import create_backup,verify_backup,restore_backup
+    data=tmp_path/'source';data.mkdir()
+    for folder in ('videos','reports','signatures','evidence'):(data/folder).mkdir()
+    (data/'videos/video.mp4').write_bytes(b'original video')
+    (data/'reports/daily-test.pdf').write_bytes(b'%PDF-original')
+    (data/'signatures/sign.png').write_bytes(b'original signature')
+    r={'id':'record','video':'video.mp4','candidates':[],'review':{'signature':'sign.png'}}
+    with sqlite3.connect(data/'lab.sqlite3') as con:
+        con.executescript('CREATE TABLE records(id TEXT,body TEXT);CREATE TABLE users(signature TEXT);CREATE TABLE audit(action TEXT,detail TEXT);')
+        con.execute('INSERT INTO records VALUES(?,?)',('record',json.dumps(r)))
+        con.execute('INSERT INTO users VALUES(?)',('sign.png',))
+        con.execute('INSERT INTO audit VALUES(?,?)',('导出PDF',json.dumps({'file':'daily-test.pdf'})))
+    out=create_backup(data,tmp_path/'backups')
+    assert len(verify_backup(out)['files'])==4
+    restored=restore_backup(out,tmp_path/'restored')
+    assert (restored/'videos/video.mp4').read_bytes()==b'original video'
+    with pytest.raises(ValueError):restore_backup(out,restored)
+    (out/'videos/video.mp4').write_bytes(b'tampered')
+    with pytest.raises(ValueError):verify_backup(out)
+    with pytest.raises(ValueError):create_backup(data,data/'nested-backup')
+
+
+def test_paged_records_keep_operator_scope_and_omit_large_diagnostics():
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        for index in range(3):
+            r=make_record(b,'page-scope-'+str(index));r['ocr_diagnostics']={'samples':['large']};r['operator']='LE002' if index==2 else 'LY001'
+            with connect() as con:save(con,r)
+        page=c.get('/api/records',params={'paginated':'true','limit':1,'operator':'LY001'}).json()
+        assert len(page['items'])==1 and page['total']>=2
+        assert page['items'][0]['operator']=='LY001' and 'ocr_diagnostics' not in page['items'][0]
+        assert c.get('/api/records?paginated=true&operator=LE002').json()['total']==0
+        assert c.get('/api/records?paginated=true&limit=99999').status_code==422
+        assert c.get('/api/backups').status_code==403
+        login(c,'admin')
+        assert c.put('/api/backups',json={'enabled':True,'interval_hours':24}).status_code==200
+        assert c.get('/api/backups').json()['interval_hours']==24
+        assert c.put('/api/backups',json={'enabled':True,'interval_hours':0}).status_code==422
+
+
+def test_device_preview_recognizes_registered_cards_and_enforces_permissions(monkeypatch):
+    import backend.main as main
+    import cv2,numpy as np
+    monkeypatch.setattr(main,'ocr',lambda image:[{'text':'BALANCE: TP001','confidence':.99,'box':[[0,0],[250,0],[250,80],[0,80]]}])
+    image=cv2.imencode('.jpg',np.full((240,320,3),180,dtype=np.uint8))[1].tobytes()
+    with TestClient(app) as c:
+        login(c,'LY001')
+        response=c.post('/api/device-preview',data={'timestamp':'2'},files={'file':('frame.jpg',image,'image/jpeg')})
+        assert response.status_code==200 and response.json()['codes']==['TP001']
+        assert c.post('/api/device-preview',files={'file':('bad.jpg',b'bad','image/jpeg')}).status_code==400
+        login(c,'QY001')
+        assert c.post('/api/device-preview',files={'file':('frame.jpg',image,'image/jpeg')}).status_code==403
+
+
+@pytest.mark.parametrize('dark',[False,True])
+def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,dark):
+    import backend.main as main
+    import numpy as np
+    frame=np.zeros((240,320,3),dtype=np.uint8) if dark else np.tile(np.arange(320,dtype=np.uint8),(240,1))[:,:,None].repeat(3,axis=2)
+    monkeypatch.setattr(main,'frame_at',lambda *a:frame)
+    monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'absent'},'parsed':('200','g'),'confidence':.99})
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        r=make_record(b,'proof-boundary-'+str(dark));r['roi']=[0,0,1,1]
+        with connect() as con:save(con,r)
+        response=c.put('/api/records/'+r['id']+'/reading',json={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'verify distinct visual evidence'})
+        assert response.status_code==400
+        assert ('偏暗' if dark else '回零') in response.json()['detail']

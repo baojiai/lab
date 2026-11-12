@@ -41,6 +41,10 @@ def init():
         CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,body TEXT);
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,actor TEXT,action TEXT,target TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
+        CREATE INDEX IF NOT EXISTS records_operator ON records(json_extract(body,'$.operator'));
+        CREATE INDEX IF NOT EXISTS records_balance ON records(json_extract(body,'$.balance.code'));
+        CREATE INDEX IF NOT EXISTS records_status ON records(json_extract(body,'$.status'));
+        CREATE INDEX IF NOT EXISTS records_date ON records(substr(json_extract(body,'$.captured_at'),1,10));
         ''')
         if not con.execute('SELECT 1 FROM users').fetchone():
             password = os.getenv('BALANCE_INITIAL_PASSWORD') or secrets.token_urlsafe(12)

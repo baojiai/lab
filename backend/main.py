@@ -9,7 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
-from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Request, Response, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +29,14 @@ from backend.catalog import install_catalog, template_by_id, ensure_active_group
 @asynccontextmanager
 async def lifespan(app):
     init()
-    yield
+    import threading
+    from backend.backup import start_scheduler
+    stop=threading.Event()
+    worker=start_scheduler(stop) if os.getenv('BALANCE_DISABLE_SCHEDULER')!='1' else None
+    try:yield
+    finally:
+        stop.set()
+        if worker:worker.join(timeout=2)
 
 app=FastAPI(title='衡准 · 电子天平校验',version='1.0.0',lifespan=lifespan,swagger_ui_parameters={'persistAuthorization':False})
 
@@ -212,6 +219,24 @@ def balances(u=Depends(current)):
     with connect() as con:
         return [json.loads(x['body']) for x in con.execute('SELECT body FROM balances ORDER BY code')]
 
+@app.post('/api/device-preview')
+async def device_preview(file:UploadFile=File(...),timestamp:float=Form(0),u=Depends(current)):
+    roles(u,'operator')
+    import numpy as np
+    from backend.identity import card_candidates
+    content=await file.read(2*1024*1024+1)
+    if len(content)>2*1024*1024:fail('卡片预览图片不能超过2MB')
+    frame=cv2.imdecode(np.frombuffer(content,dtype=np.uint8),cv2.IMREAD_COLOR)
+    if frame is None or max(frame.shape[:2])>4096:fail('无法读取卡片画面，请手动选择天平')
+    with connect() as con:
+        people={row['code'] for row in con.execute('SELECT code FROM users WHERE active=1')}
+        devices={}
+        for row in con.execute('SELECT body FROM balances'):
+            b=json.loads(row['body'])
+            if b['active']:devices.update({b['code']:b['code'],b['unique']:b['code']})
+    candidates=card_candidates(ocr(frame),timestamp,frame.shape[1],people,devices)
+    return {'codes':sorted({devices.get(c['code'],c['code']) for c in candidates if c['kind']=='balance'})}
+
 def validate_balance_rules(body):
     noms=[]
     for rule in body.rules:
@@ -296,10 +321,23 @@ def signature_preview(u=Depends(current)):
     return FileResponse(DATA/'signatures'/u['signature'])
 
 @app.get('/api/records')
-def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',u=Depends(current)):
+def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',paginated:bool=False,summary:bool=False,attention:bool=False,limit:int=Query(default=50,ge=1,le=200),offset:int=Query(default=0,ge=0),u=Depends(current)):
+    clauses=[];values=[]
+    for field,value in (('balance.code',balance),('status',status),('conclusion',conclusion)):
+        if value:clauses.append(f"json_extract(body,'$.{field}')=?");values.append(value)
+    if u['role']=='operator':clauses.append("json_extract(body,'$.operator')=?");values.append(u['code'])
+    if operator:
+        clauses.append("instr(lower(json_extract(body,'$.operator')||json_extract(body,'$.operator_name')),lower(?))>0");values.append(operator)
+    if start:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)>=?");values.append(start)
+    if end:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)<=?");values.append(end)
+    if attention:clauses.append("json_extract(body,'$.conclusion')<>'校验有效'")
+    where=' WHERE '+' AND '.join(clauses) if clauses else ''
+    expression="json_remove(body,'$.speech','$.ocr_diagnostics','$.candidates','$.cards','$.analysis_history','$.stability_history','$.identity_ocr_history')" if summary or paginated else 'body'
     with connect() as con:
-        rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid DESC')]
-    return [r for r in rows if (u['role']!='operator' or r['operator']==u['code']) and (not balance or r['balance']['code']==balance) and (not operator or operator.lower() in (r['operator']+r['operator_name']).lower()) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not status or r['status']==status) and (not conclusion or r['conclusion']==conclusion)]
+        total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
+        query=f'SELECT {expression} AS body FROM records'+where+' ORDER BY rowid DESC'
+        rows=[json.loads(x['body']) for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
+    return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
 
 @app.get('/api/records/{ident}')
 def detail(ident:str,u=Depends(current)):
@@ -509,6 +547,9 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
                 roi=r.get('roi') or (detect(f) if r.get('analyzed_at') and yolo_available() else None)
                 result=read_display(crop(f,roi) if roi else f,mode)
                 if mode=='circle_absent' and result['indicator']['status']=='present':fail('证据窗口内仍存在不稳定圆圈，请等待圆圈消失后连续稳定2秒，再定位证据')
+                patch=crop(f,roi) if roi else f
+                gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
+                if float(gray.mean())<=25 or float(gray.std())<=8:fail('证据窗口内画面偏暗或对比度不足，请选择清晰显示画面')
                 parsed=result.get('parsed')
                 if (result['indicator']['status']!=stable_status or not parsed
                     or result.get('confidence',0)<.8 or grams(*parsed)!=val):
@@ -723,10 +764,13 @@ install_catalog(app,current,roles,fail)
 
 @app.get('/api/report-files/{filename}')
 def saved_report(filename:str,u=Depends(current)):
-    roles(u,'admin','reviewer')
     if not re.fullmatch(r'(daily|range|inventory)-[a-f0-9]{12}\.(pdf|zip)',filename):fail('报告不存在',404)
     with connect() as con:
-        found=any(json.loads(x['detail']).get('file')==filename for x in con.execute("SELECT detail FROM audit WHERE action='导出PDF'"))
+        export=next((d for x in con.execute("SELECT detail FROM audit WHERE action='导出PDF'") if (d:=json.loads(x['detail'])).get('file')==filename),None)
+        found=export is not None
+        if u['role']=='operator':
+            if not export or not export.get('records'):fail('仅可下载本人记录对应的报告',403)
+            for ident in export['records']:record(con,ident,u)
     path=DATA/'reports'/filename
     if not found or not path.is_file():fail('报告不存在',404)
     return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=filename)

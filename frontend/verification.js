@@ -16,7 +16,7 @@ export function verificationPanel(r,edit,{panel,esc,btn}){
   ${unassigned.length?`<div class="notice warn"><strong>未填入的候选（${unassigned.length}）</strong><p>当前表格按 ${esc(r.balance.rules.map(rule=>rule.nominal).join('、'))} g 分组。与砝码不匹配或组内名额已满的候选保留在这里。</p>
    ${!r.readings.length&&edit?'<p>请在天平资料中核对三组砝码标称值。修正后可在原记录重新分析，并选用最新天平资料。</p>':''}
    <ul>${unassigned.map(c=>`<li>${esc(c.value)} ${esc(c.unit)} · <button type="button" data-identity-time="${Number(c.timestamp)}">查看 ${Number(c.timestamp).toFixed(1)} 秒</button></li>`).join('')}</ul></div>`:''}
-  ${issues.length?`<div class="notice warn"><strong>当前待处理：</strong><ul>${issues.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'<div class="notice">称量证据与仪器状态已完整，可提交复核。</div>'}
+  ${issues.length?`<div class="notice warn"><strong>当前待处理：</strong><ul>${issues.map(x=>{const time=x.match(/视频 ([\d.]+) 秒/);return `<li>${esc(x)}${time?` <button data-identity-time="${Number(time[1])}">查看证据</button>`:''}</li>`}).join('')}</ul></div>`:'<div class="notice">称量证据与仪器状态已完整，可提交复核。</div>'}
   ${edit&&r.readings.some(x=>!x.confirmed)?btn('自动核验已有稳定示值','auto-verify','primary'):''}
   ${r.automatic_verification?.ambiguous_candidates?'<p class="section-note">候选缺失、多余或分配冲突，需要核对原视频后处理。</p>':''}
   ${performance?`<p class="section-note">本次识别耗时 ${Number(performance.elapsed_seconds).toFixed(2)} 秒${performance.cache==='video'?' · 复用本地相同视频与选框的视觉结果':' · 本地并行识别'}</p>`:''}

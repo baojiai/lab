@@ -1,5 +1,6 @@
 """复查旧取点附近的稳定窗口；保留原值和旧时间，不改写历史复核记录。"""
 import copy
+import cv2
 from backend.store import connect,get_record,save,audit,DATA,now
 from backend.domain import StableCollector,grams,stability_mode,stable_indicator_status
 from backend.acceptance import auto_accept_readings
@@ -22,9 +23,11 @@ def review_stability(ident):
                     continue
                 patch=crop(frame,roi)
                 result=read_display(patch,mode);parsed=result['parsed']
+                gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
+                readable=float(gray.mean())>25 and float(gray.std())>8
                 # 只复查当前记录值对应的同一次称量，不用其他读数代替原值。
                 matches=bool(parsed and grams(parsed[0],parsed[1])==grams(row['value'],row['unit']))
-                found=collector.feed(t,parsed if matches else None,result['confidence'],True,instrument_stable=result['indicator']['status']==stable_status)
+                found=collector.feed(t,parsed if matches else None,result['confidence'],readable,instrument_stable=result['indicator']['status']==stable_status)
                 if found:break
             if found:
                 verified+=1

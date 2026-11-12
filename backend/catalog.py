@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from pydantic import BaseModel, Field, field_validator
 from typing import Literal
-from fastapi import Depends
+from fastapi import Depends, BackgroundTasks
 from fastapi.responses import FileResponse
 from backend.store import connect, audit
 from backend.reports import generate_report
@@ -40,6 +40,10 @@ class WeightGroup(BaseModel):
         if any(grams(x,'g')<=0 for x in value):raise ValueError('砝码标称质量须大于零')
         return value
 
+class BackupSettings(BaseModel):
+    enabled:bool=True
+    interval_hours:int=Field(default=24,ge=6,le=168)
+
 def entries(con,prefix):
     return [dict(json.loads(row['body']),code=row['key'][len(prefix):]) for row in con.execute('SELECT key,body FROM settings WHERE key LIKE ? ORDER BY key',(prefix+'%',))]
 
@@ -64,6 +68,32 @@ def template_by_id(con,code,kind,fail):
     return template
 
 def install_catalog(app,current,roles,fail):
+    @app.get('/api/backups')
+    def backup_status(u=Depends(current)):
+        roles(u,'admin')
+        with connect() as con:row=con.execute("SELECT body FROM settings WHERE key='backup'").fetchone()
+        return json.loads(row['body']) if row else {'enabled':True,'interval_hours':24}
+
+    @app.put('/api/backups')
+    def backup_settings(body:BackupSettings,u=Depends(current)):
+        roles(u,'admin')
+        with connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row=con.execute("SELECT body FROM settings WHERE key='backup'").fetchone()
+            config=json.loads(row['body']) if row else {}
+            config.update(body.model_dump())
+            con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('backup',json.dumps(config,ensure_ascii=False)))
+            audit(con,u,'设置自动备份','backup',body.model_dump())
+        return config
+
+    @app.post('/api/backups')
+    def backup_now(tasks:BackgroundTasks,u=Depends(current)):
+        roles(u,'admin')
+        from backend.backup import run_backup
+        tasks.add_task(run_backup)
+        with connect() as con:audit(con,u,'请求立即备份','backup')
+        return {'message':'已开始备份，请稍后刷新查看最近成功时间或失败原因'}
+
     @app.get('/api/weight-groups')
     def list_groups(u=Depends(current)):
         with connect() as con:return groups(con)
