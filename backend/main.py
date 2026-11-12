@@ -175,6 +175,7 @@ def change_password(body:Password,u=Depends(current)):
     return {'ok':True}
 
 class Rule(BaseModel):
+    repeats:int=Field(default=3,ge=1,le=10)
     nominal:str
     lower:str
     upper:str
@@ -473,7 +474,7 @@ def start_identity_ocr(ident:str,tasks:BackgroundTasks,u=Depends(current)):
 
 class ReadingInput(BaseModel):
     rule_index:int=Field(ge=0,le=2)
-    repeat:int=Field(ge=1,le=3)
+    repeat:int=Field(ge=1,le=10)
     candidate_id:str
     value:str
     unit:Literal['g','mg']
@@ -490,6 +491,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
     if not body.evidence_confirmed: fail('请先播放证据并确认本次称量实际存在')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        if body.repeat>r['balance']['rules'][body.rule_index].get('repeats',3):fail('称量次数超过本记录规则要求')
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
         if not c: fail('必须先定位原视频证据，不能直接补造读数')
         mode=stability_mode(r['balance'])

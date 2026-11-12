@@ -1,4 +1,5 @@
 export function verificationPanel(r,edit,{panel,esc,btn}){
+ const total=r.balance.rules.reduce((n,rule)=>n+(rule.repeats||3),0);
  const automatic=r.readings.filter(x=>x.confirmed&&x.confirmation_source==='automatic').length;
  const manual=r.readings.filter(x=>x.confirmed&&x.confirmation_source!=='automatic').length;
  const issues=r.assessment_issues||[];
@@ -9,8 +10,8 @@ export function verificationPanel(r,edit,{panel,esc,btn}){
  const unassigned=candidates.filter(c=>!assigned.has(c.id));
  const mismatch=r.detected_balance&&!r.balance_verified&&![r.balance.code,r.balance.unique].includes(r.detected_balance);
  return panel('自动核验与待处理项',`<div class="panel-body">
-  <p>识别到 <strong>${candidates.length}</strong> 个候选 · 已填入 ${r.readings.length} / 9 · 自动采纳 ${automatic} / 9 · 人工核验 ${manual} / 9</p>
-  <p class="section-note">${stability}且示值连续稳定2秒，九次称量分配无冲突时自动采纳。超限读数仍保留并判为天平异常。</p>
+  <p>识别到 <strong>${candidates.length}</strong> 个候选 · 已填入 ${r.readings.length} / ${total} · 自动采纳 ${automatic} / ${total} · 人工核验 ${manual} / ${total}</p>
+  <p class="section-note">${stability}且示值连续稳定2秒，各次称量分配无冲突时自动采纳。超限读数仍保留并判为天平异常。</p>
   ${mismatch?`<div class="notice warn">视频天平为 <strong>${esc(r.detected_balance)}</strong>，本条记录使用 <strong>${esc(r.balance.code)}</strong> 的砝码规则。请先核对天平资料，再用正确的天平创建记录。</div>`:''}
   ${unassigned.length?`<div class="notice warn"><strong>未填入的候选（${unassigned.length}）</strong><p>当前表格按 ${esc(r.balance.rules.map(rule=>rule.nominal).join('、'))} g 分组。与砝码不匹配或组内名额已满的候选保留在这里。</p>
    ${!r.readings.length&&edit?'<p>请在天平资料中核对三组砝码标称值。修正后可在原记录重新分析，并选用最新天平资料。</p>':''}

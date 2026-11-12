@@ -72,7 +72,7 @@ def generate_report(kind, rows, balances):
         story.extend([table(data,[180,300]),Spacer(1,12)])
         data=[['砝码 / 次数','限度(g)','测量示值','换算(g)','测量时间','判定']]
         for i,rule in enumerate(b['rules']):
-            for j in range(1,4):
+            for j in range(1,rule.get('repeats',3)+1):
                 x=next((x for x in r['readings'] if x['rule_index']==i and x['repeat']==j),None)
                 if x:
                     g=grams(x['value'],x['unit']); ok=grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g')

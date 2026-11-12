@@ -1,7 +1,7 @@
 """自动采纳有完整稳定证据的示值，保留人工修正及来源，不冒充人工确认。"""
 from collections import Counter
 from math import isfinite
-from backend.domain import grams, stability_mode, stable_indicator_status
+from backend.domain import grams, stability_mode, stable_indicator_status, expected_slots
 
 POLICY='stable_ocr_v1'
 
@@ -14,7 +14,8 @@ def auto_accept_readings(record):
     by_id={x['id']:x for x in candidates}
     mode=stability_mode(record['balance'])
     # 多余候选可能意味着误分组或重复称量，不静默丢弃后自动确认。
-    unambiguous=len(candidates)==9 and len(rows)==9 and all(counts[i]==3 for i in range(3))
+    expected=expected_slots(record['balance'])
+    unambiguous=len(candidates)==len(expected) and len(rows)==len(expected) and all(counts[i]==rule.get('repeats',3) for i,rule in enumerate(record['balance']['rules']))
     accepted=0
     for row in rows:
         if row.get('confirmed') and row.get('confirmation_source')!='automatic':continue

@@ -23,6 +23,9 @@ def parse_reading(text):
     match = re.fullmatch(r'\s*([+-]?\d+(?:\.\d+)?)\s*(mg|g)\s*', text.lower())
     return (match[1], match[2]) if match else None
 
+def expected_slots(balance):
+    return {(i,j) for i,rule in enumerate(balance['rules']) for j in range(1,rule.get('repeats',3)+1)}
+
 def assess(record):
     if record.get('identity_status') == 'mismatch':
         return '身份不一致'
@@ -32,8 +35,8 @@ def assess(record):
     if not checks.get('clean') or not checks.get('level') or checks.get('internal') not in ('是','NA'):
         return '过程无效'
     rows = record['readings']
-    expected = {(i, j) for i in range(3) for j in range(1, 4)}
-    if {(x['rule_index'], x['repeat']) for x in rows} != expected or len(rows) != 9:
+    expected = expected_slots(record['balance'])
+    if {(x['rule_index'], x['repeat']) for x in rows} != expected or len(rows) != len(expected):
         return '过程无效'
     abnormal = False
     for row in rows:
@@ -59,7 +62,7 @@ def assessment_issues(record):
     if checks.get('internal') not in ('是','NA'):issues.append('内部校正未通过或未确认')
     rows=record.get('readings',[])
     for i in range(3):
-        for j in range(1,4):
+        for j in range(1,record['balance']['rules'][i].get('repeats',3)+1):
             matches=[x for x in rows if x['rule_index']==i and x['repeat']==j]
             label=f'{record["balance"]["rules"][i]["nominal"]}g 第{j}次'
             if len(matches)!=1:issues.append(label+'缺失或重复');continue
@@ -67,8 +70,11 @@ def assessment_issues(record):
             if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):issues.append(label+'缺少有效稳定窗口')
             if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
             if not x.get('range_confirmed'):issues.append(label+'需核对双量程切换')
-            if grams(x['value'],x['unit'])==0:issues.append(label+'为空载零值')
-    if len(rows)>9:issues.append('称量记录多于九次，需核对分配')
+            value=grams(x['value'],x['unit']);rule=record['balance']['rules'][i]
+            if value==0:issues.append(label+'为空载零值')
+            elif value<Decimal(rule['lower']):issues.append(f"{label}：{value}g 低于下限 {rule['lower']}g（允许 {rule['lower']}～{rule['upper']}g），视频 {x['timestamp']:.1f} 秒")
+            elif value>Decimal(rule['upper']):issues.append(f"{label}：{value}g 超出上限 {rule['upper']}g（允许 {rule['lower']}～{rule['upper']}g），视频 {x['timestamp']:.1f} 秒")
+    if len(rows)>len(expected_slots(record['balance'])):issues.append('称量记录多于规则要求，需核对分配')
     return issues
 
 class StableCollector:

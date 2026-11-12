@@ -582,3 +582,25 @@ def test_operator_read_scope_and_blank_manual_evidence(monkeypatch):
             assert c.get('/api/records/blank-proof'+suffix).status_code==403
         login(c,'QY001')
         assert c.get('/api/records/blank-proof').status_code==200
+
+
+def test_configurable_repeats_and_limit_messages():
+    from backend.acceptance import auto_accept_readings
+    from backend.domain import assessment_issues
+    with TestClient(app) as c:
+        login(c,'admin');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        for rule,n in zip(b['rules'],(1,2,3)):rule['repeats']=n
+        configured=c.put('/api/balances/TP001',json=b)
+        assert configured.status_code==200
+        r=automatic_record(configured.json(),'variable-repeats')
+        r['readings']=[x for x in r['readings'] if x['repeat']<=b['rules'][x['rule_index']]['repeats']]
+        ids={x['candidate_id'] for x in r['readings']}
+        r['candidates']=[x for x in r['candidates'] if x['id'] in ids]
+        assert auto_accept_readings(r)['accepted']==6 and assess(r)=='校验有效'
+        r['readings'][0]['value']='999'
+        assert assess(r)=='天平异常'
+        assert any('超出上限' in x for x in assessment_issues(r))
+        b['rules'][0]['repeats']=0
+        assert c.put('/api/balances/TP001',json=b).status_code==422
+        for rule in b['rules']:rule['repeats']=3
+        assert c.put('/api/balances/TP001',json=b).status_code==200

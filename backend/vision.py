@@ -379,8 +379,8 @@ def finish_analysis(ident,bundle,known,device_codes):
         if not diagnostics['sampled']:warnings.append('未定位到示值区域，请框选完整显示区和单位后重新分析')
         elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
         elif not candidates:warnings.append('读到了部分示值，但未找到连续稳定2秒的称量，请检查反光、单位和空载回零过程')
-        elif len(candidates)<9:warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
-        elif len(candidates)>9:warnings.append(f'找到{len(candidates)}个稳定候选，多于九次，需核对称量分配后处理')
+        elif len(candidates)<sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
+        elif len(candidates)>sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'找到{len(candidates)}个稳定候选，多于规则要求，需核对称量分配后处理')
         r.update(status='confirming',progress=100,stage='分析完成' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy=stability_mode(r['balance'])+'_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
         apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
         # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
@@ -390,10 +390,11 @@ def finish_analysis(ident,bundle,known,device_codes):
             val=grams(c['value'],c['unit'])
             distances=[abs(val-grams(rule['nominal'],'g'))/grams(rule['nominal'],'g') for rule in r['balance']['rules']]
             i=distances.index(min(distances))
-            if min(distances)>.1 or counts[i]>=3: continue
+            if min(distances)>.1 or counts[i]>=r['balance']['rules'][i].get('repeats',3): continue
             counts[i]+=1
             readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
         r['readings']=readings
         verification=auto_accept_readings(r)
-        if candidates:r['stage']=f'分析完成，识别{len(candidates)}个候选，填入{len(readings)}/9项，自动采纳{verification["accepted"]}/9项'
+        total=sum(rule.get('repeats',3) for rule in r['balance']['rules'])
+        if candidates:r['stage']=f'分析完成，识别{len(candidates)}个候选，填入{len(readings)}/{total}项，自动采纳{verification["accepted"]}/{total}项'
         save(con,r); audit(con,None,'分析完成',ident,{'candidates':len(candidates),'automatic_verification':verification,'performance':diagnostics.get('performance')})
