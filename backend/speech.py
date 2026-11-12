@@ -1,4 +1,4 @@
-"""本地语音转写，保留口述日期的实际精度与原文证据。"""
+"""语音转写，保留口述日期的实际精度与原文证据。"""
 from datetime import datetime
 import hashlib
 import os
@@ -83,7 +83,7 @@ def subtitles(segments,kind='vtt'):
 
 def transcribe_file(path,callback=None,limit=None):
     global _model
-    if not available():raise ValueError('本地语音模型尚未准备好，请先下载模型或手动确认日期')
+    if not available():raise ValueError('语音模型尚未准备好，请先下载模型或手动确认日期')
     with _lock:
         if _model is None:
             from faster_whisper import WhisperModel
@@ -128,7 +128,7 @@ def match_spoken_date(entered,candidates):
 def transcribe_record(ident):
     try:
         with connect() as con:r=get_record(con,ident)
-        rows=transcribe_file(DATA/'videos'/r['video'],lambda p:progress(ident,progress=min(p,99),message='正在本地识别视频语音'))
+        rows=transcribe_file(DATA/'videos'/r['video'],lambda p:progress(ident,progress=min(p,99),message='正在识别视频语音'))
         candidates=extract_dates(rows)
         from backend.speech_calls import extract_calls, associate_calls
         with connect() as con:
@@ -142,6 +142,6 @@ def transcribe_record(ident):
                 adopted=candidate['datetime'] or candidate['date']
                 r.update(captured_at=adopted,date_confirmed=True,date_reason='从视频口述自动提取，可在汇总中核对',
                          date_evidence={'source':'speech_auto','candidate':candidate,'reference':'spoken','precision':candidate['precision']})
-            save(con,r);audit(con,None,'本地语音转写完成',ident,{'segments':len(rows),'adopted_date':adopted})
+            save(con,r);audit(con,None,'语音转写完成',ident,{'segments':len(rows),'adopted_date':adopted})
     except Exception as e:
         progress(ident,status='failed',message='语音识别失败：'+str(e),progress=0)

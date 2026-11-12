@@ -19,7 +19,7 @@ export function verificationPanel(r,edit,{panel,esc,btn}){
   ${issues.length?`<div class="notice warn"><strong>当前待处理：</strong><ul>${issues.map(x=>{const time=x.match(/视频 ([\d.]+) 秒/);return `<li>${esc(x)}${time?` <button data-identity-time="${Number(time[1])}">查看证据</button>`:''}</li>`}).join('')}</ul></div>`:'<div class="notice">称量证据与仪器状态已完整，可提交复核。</div>'}
   ${edit&&r.readings.some(x=>!x.confirmed)?btn('自动核验已有稳定示值','auto-verify','primary'):''}
   ${r.automatic_verification?.ambiguous_candidates?'<p class="section-note">候选缺失、多余或分配冲突，需要核对原视频后处理。</p>':''}
-  ${performance?`<p class="section-note">本次识别耗时 ${Number(performance.elapsed_seconds).toFixed(2)} 秒${performance.cache==='video'?' · 复用本地相同视频与选框的视觉结果':' · 本地并行识别'}</p>`:''}
+  ${performance?`<p class="section-note">本次识别耗时 ${Number(performance.elapsed_seconds).toFixed(2)} 秒${performance.cache==='video'?' · 复用相同视频与选框的视觉结果':' · 并行识别'}</p>`:''}
   ${r.status==='reviewed'?'<p class="section-note">此记录已复核锁定，保留当时的判定与确认历史；自动采纳规则只应用于新分析或尚可编辑的记录。</p>':''}
  </div>`);
 }

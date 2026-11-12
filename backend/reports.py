@@ -90,7 +90,7 @@ def generate_report(kind, rows, balances, template=None):
         story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('记录编号：'+r['id']),p('原视频 SHA256：'+r['sha256']),p(template.get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
     def footer(canvas,doc):
         canvas.setFont('Chinese',8); canvas.setFillColor(colors.HexColor('#667788'))
-        canvas.drawString(40,22,'衡准 · 实验室内部记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')
+        canvas.drawString(40,22,'衡准 · 校验记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')
     if kind!='daily' and template.get('footer'):story.append(p(template['footer']))
     SimpleDocTemplate(str(target),pagesize=landscape(A4) if template.get('orientation')=='landscape' else A4,rightMargin=35,leftMargin=35,topMargin=35,bottomMargin=40).build(story,onFirstPage=footer,onLaterPages=footer)
     return target

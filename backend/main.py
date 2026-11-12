@@ -456,7 +456,7 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
             r['speech']={'status':'running','progress':0,'message':'等待自动识别语音','started_at':now()}
             jobs.append(transcribe_record)
         else:
-            r['speech']={'status':'failed','progress':0,'message':'本地语音模型不可用，可在汇总中补录日期'}
+            r['speech']={'status':'failed','progress':0,'message':'语音模型不可用，可在汇总中补录日期'}
     with connect() as con:
         r['date_confirmed']=bool(captured_at)
         save(con,r); audit(con,u,'上传校验视频',ident,{'date':captured_at,'reason':date_reason,'sha256':r['sha256'],'auto_analyze':auto_analyze})
@@ -511,7 +511,7 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
             audit(con,u,'重新分析时更新天平资料',ident,{'before':r['balance'],'after':updated_balance})
             r['balance']=updated_balance
             r['weight_group_snapshot']=next((g for g in groups(con) if g['code']==updated_balance['weight_group']),None)
-        r.update(status='analyzing',roi=body.roi,progress=0,stage='等待本地识别',analyzed_at=now())
+        r.update(status='analyzing',roi=body.roi,progress=0,stage='等待识别',analyzed_at=now())
         save(con,r); audit(con,u,'开始分析',ident,body.model_dump())
     tasks.add_task(analyze,ident)
     return {'ok':True}
@@ -739,10 +739,10 @@ def start_speech(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         if r.get('speech',{}).get('status')=='running':fail('语音正在识别，请等待完成',409)
-        if not speech_available():fail('本地语音模型尚未准备好，请联系部署人员配置模型，或手动确认日期',503)
+        if not speech_available():fail('语音模型尚未准备好，请联系部署人员配置模型，或手动确认日期',503)
         if r.get('speech'):r.setdefault('speech_history',[]).append(r['speech'])
-        r['speech']={'status':'running','progress':0,'message':'正在载入本地语音模型','started_at':now()}
-        save(con,r);audit(con,u,'开始本地语音转写',ident)
+        r['speech']={'status':'running','progress':0,'message':'正在载入语音模型','started_at':now()}
+        save(con,r);audit(con,u,'开始语音转写',ident)
     tasks.add_task(transcribe_record,ident)
     return {'ok':True}
 
