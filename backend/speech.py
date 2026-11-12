@@ -113,6 +113,18 @@ def progress(ident,**fields):
         con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
         r.setdefault('speech',{}).update(fields);save(con,r)
 
+def match_spoken_date(entered,candidates):
+    if not entered or not candidates:
+        return {'status':'unavailable','message':'未取得可比对的口述日期，保留填写的时间'}
+    matches=[]
+    for candidate in candidates:
+        spoken=candidate.get('datetime') or candidate['date']
+        precision=min(len(entered),len(spoken))
+        matches.append(entered[:precision]==spoken[:precision])
+    if all(matches):return {'status':'matched','message':'填写时间与视频口述日期一致（按口述可识别的精度核对）'}
+    if any(matches):return {'status':'ambiguous','message':'视频中存在不同的口述日期，请回听核对；填写的时间未被覆盖'}
+    return {'status':'conflict','message':'填写时间与视频口述日期不一致，请回听核对；填写的时间未被覆盖'}
+
 def transcribe_record(ident):
     try:
         with connect() as con:r=get_record(con,ident)
@@ -122,6 +134,7 @@ def transcribe_record(ident):
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
             r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,weighing_calls=extract_calls(rows),completed_at=now())
+            r['speech']['date_match']=match_spoken_date(r.get('captured_at'),candidates)
             associate_calls(r)
             adopted=None
             if not r.get('captured_at') and len(candidates)==1:

@@ -167,7 +167,7 @@ def test_real_mp4_upload_and_seek(monkeypatch):
     content=video.read_bytes()
     with TestClient(app) as c:
         login(c,'JY001')
-        fields={'balance':'TP001','auto_analyze':'false','captured_at':'2026-10-30T10:00','date_reason':'核对原视频信息'}
+        fields={'balance':'TP001','auto_analyze':'false','captured_at':'2026-10-30T10:00'}
         invalid=c.post('/api/records',data=fields,files={'file':('bad.mp4',b'not video','video/mp4')})
         assert invalid.status_code==400
         res=c.post('/api/records',data=fields,files={'file':('actual.mp4',content,'video/mp4')})
@@ -175,6 +175,7 @@ def test_real_mp4_upload_and_seek(monkeypatch):
         r=res.json();ident=r['id']
         import hashlib
         assert r['sha256']==hashlib.sha256(content).hexdigest()
+        assert r['captured_at']=='2026-10-30T10:00' and r['date_reason']==''
         assert 2.5<r['duration']<3.5
         assert c.get(f'/api/records/{ident}/frame?t=1').headers['content-type']=='image/jpeg'
         assert c.get(f'/api/records/{ident}/frame?t=999').status_code==400
@@ -899,3 +900,21 @@ def test_operator_code_collision_rolls_back_both_renames(tmp_path):
         with con:migrate_operator_codes(con,lambda *args:None,tmp_path)
     assert {row['code'] for row in con.execute('SELECT code FROM users')}=={'LY001','LE002','JY002'}
     assert con.execute('SELECT COUNT(*) FROM user_code_aliases').fetchone()[0]==0
+
+
+def test_entered_date_is_compared_to_speech_without_being_overwritten(monkeypatch):
+    import backend.speech as speech
+    dates=[{'date':'2026-09-10','datetime':None},{'date':'2026-09-11','datetime':None}]
+    assert speech.match_spoken_date('2026-09-10T09:30',dates[:1])['status']=='matched'
+    assert speech.match_spoken_date('2026-09-12T09:30',dates)['status']=='conflict'
+    assert speech.match_spoken_date('2026-09-10T09:30',dates)['status']=='ambiguous'
+    assert speech.match_spoken_date('2026-09-10T09:30',[])['status']=='unavailable'
+    monkeypatch.setattr(speech,'transcribe_file',lambda *args:[{'start':1,'end':3,'text':'2026年9月10日上午九点半'}])
+    with TestClient(app) as c:
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        r=make_record(b,'date-comparison');r.update(captured_at='2026-09-11T10:00',date_reason='',speech={'status':'running'})
+        with connect() as con:save(con,r)
+        speech.transcribe_record(r['id'])
+        result=c.get('/api/records/'+r['id']).json()
+        assert result['captured_at']=='2026-09-11T10:00' and result['date_reason']==''
+        assert result['speech']['date_match']['status']=='conflict'

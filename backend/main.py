@@ -413,7 +413,6 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
     if captured_at:
         try: datetime.fromisoformat(captured_at)
         except ValueError: fail('拍摄日期格式错误')
-        if not date_reason.strip(): fail('请说明人工确认拍摄日期的依据')
     with connect() as con:
         b=con.execute('SELECT body FROM balances WHERE code=?',(balance,)).fetchone()
         if not b: fail('天平不存在')
@@ -776,6 +775,9 @@ def confirm_date(ident:str,body:DateConfirmation,u=Depends(current)):
         before={'captured_at':r['captured_at'],'date_reason':r.get('date_reason')}
         precision={10:'date',13:'hour',16:'minute',19:'second'}[len(body.captured_at)]
         r.update(captured_at=body.captured_at,date_confirmed=True,date_reason=body.reason,date_evidence={'source':'speech' if candidate else 'manual','candidate':candidate,'reference':'spoken' if candidate else body.reference,'entered_time':body.captured_at,'precision':precision,'confirmed_by':u['code'],'confirmed_at':now()})
+        if r.get('speech',{}).get('status')=='completed':
+            from backend.speech import match_spoken_date
+            r['speech']['date_match']=match_spoken_date(r['captured_at'],[candidate] if candidate else r['speech'].get('candidates',[]))
         save(con,r);audit(con,u,'确认校验拍摄时间',ident,{'before':before,'after':r['captured_at'],'evidence':r['date_evidence'],'reason':body.reason})
     return r
 
