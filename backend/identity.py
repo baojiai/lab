@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 import unicodedata
 import cv2
-from backend.store import connect,get_record,save,audit,now,DATA
+from backend.store import connect,get_record,save,audit,now,DATA,canonical_code
 
 def card_candidates(lines,timestamp,width,people,devices):
     found=[]
@@ -45,6 +45,7 @@ def summarize(candidates):
 def apply_identity_result(r,result,people,devices):
     r['identity_ocr']=result
     options=result['candidates']
+    expected=canonical_code(r['operator'])
     stable=lambda kind:[c for c in options if c['kind']==kind and c['confirmed_by_frames']]
     persons,balances=stable('person'),stable('balance')
     person=persons[0]['code'] if len(persons)==1 else None
@@ -53,9 +54,9 @@ def apply_identity_result(r,result,people,devices):
     warnings=[]
     if person:
         # 高置信度多帧结果可直接判断与登录编号一致与否；未登记编号仍保留。
-        r['identity_status']='verified' if person==r['operator'] and person in people else ('mismatch' if person!=r['operator'] else 'unknown')
+        r['identity_status']='verified' if person==expected and person in people else ('mismatch' if person!=expected else 'unknown')
         if person not in people:warnings.append(f'识别到人员编号{person}，尚未在启用的检验人员资料中登记')
-        if person!=r['operator']:warnings.append(f'视频人员编号{person}与当前登录人员编号{r["operator"]}不一致')
+        if person!=expected:warnings.append(f'视频人员编号{person}与当前登录人员编号{expected}不一致')
     else:
         if not r.get('identity_confirmation'):r['identity_status']='unknown'
         warnings.append('未取得唯一的多帧人员卡片结果，请查看候选与证据')

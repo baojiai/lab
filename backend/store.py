@@ -41,6 +41,7 @@ def init():
         CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,body TEXT);
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,actor TEXT,action TEXT,target TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
+        CREATE TABLE IF NOT EXISTS user_code_aliases(old_code TEXT PRIMARY KEY COLLATE NOCASE,code TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS records_operator ON records(json_extract(body,'$.operator'));
         CREATE INDEX IF NOT EXISTS records_balance ON records(json_extract(body,'$.balance.code'));
         CREATE INDEX IF NOT EXISTS records_status ON records(json_extract(body,'$.status'));
@@ -48,9 +49,11 @@ def init():
         ''')
         if not con.execute('SELECT 1 FROM users').fetchone():
             password = os.getenv('BALANCE_INITIAL_PASSWORD') or secrets.token_urlsafe(12)
-            for code, name, role in [('admin','管理员','admin'), ('LY001','李一','operator'), ('LE002','李二','operator'), ('QY001','齐一','reviewer')]:
+            for code, name, role in [('admin','管理员','admin'), ('JY001','李一','operator'), ('JY002','李二','operator'), ('QY001','齐一','reviewer')]:
                 con.execute('INSERT INTO users VALUES(?,?,?,?,?,?)', (code,name,role,1,password_hash(password),None))
-            (DATA / '首次登录.txt').write_text('初始账号：admin / LY001 / LE002 / QY001\n初始密码：'+password+'\n请登录后修改密码。此文件仅供部署人员保管。',encoding='utf-8')
+            (DATA / '首次登录.txt').write_text('初始账号：admin / JY001 / JY002 / QY001\n初始密码：'+password+'\n请登录后修改密码。此文件仅供部署人员保管。',encoding='utf-8')
+        from backend.account_migration import migrate_operator_codes
+        migrate_operator_codes(con,audit,DATA)
         if not con.execute('SELECT 1 FROM balances').fetchone():
             for code, unique, weights, maximum, division, dual in [('TP001','DZTP2401567',[200,50,10],'220','0.1',False),('TP002','DZTP2401568',[100,20,2],'120 / 41','0.1 / 0.01',True)]:
                 from decimal import Decimal
@@ -94,3 +97,15 @@ def save(con, record):
 def get_record(con, ident):
     row=con.execute('SELECT body FROM records WHERE id=?',(ident,)).fetchone()
     return json.loads(row['body']) if row else None
+
+
+def canonical_code(code,con=None):
+    if con is None:
+        with connect() as connection:return canonical_code(code,connection)
+    row=con.execute('SELECT code FROM user_code_aliases WHERE old_code=?',(code,)).fetchone()
+    return row['code'] if row else code
+
+def public_user(user):
+    with connect() as con:
+        previous=[row['old_code'] for row in con.execute('SELECT old_code FROM user_code_aliases WHERE code=?',(user['code'],))]
+    return {**{key:user[key] for key in ('code','name','role')},'previous_codes':previous}

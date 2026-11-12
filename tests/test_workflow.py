@@ -31,7 +31,7 @@ def test_operator_can_register_balance_and_use_it_without_overwriting():
     from backend.identity import card_candidates,summarize,apply_identity_result
     with TestClient(app) as c:
         assert c.post('/api/balances',json={}).status_code==401
-        login(c,'LY001')
+        login(c,'JY001')
         original=c.get('/api/balances').json()[0]
         body=copy.deepcopy(original)
         body.update(code='  zz009  ',unique='DZTP-NEW-009',weight_group='FM009')
@@ -53,9 +53,9 @@ def test_operator_can_register_balance_and_use_it_without_overwriting():
         r=uploaded.json();assert r['balance']==created
         hits=[]
         for t in (0,.5):
-            lines=[{'text':code,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for code in ('ZZ009','LY001')]
-            hits+=card_candidates(lines,t,544,{'LY001'},{'ZZ009':'ZZ009'})
-        apply_identity_result(r,{'candidates':summarize(hits)},{'LY001'},{'ZZ009':'ZZ009'})
+            lines=[{'text':code,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for code in ('ZZ009','JY001')]
+            hits+=card_candidates(lines,t,544,{'JY001'},{'ZZ009':'ZZ009'})
+        apply_identity_result(r,{'candidates':summarize(hits)},{'JY001'},{'ZZ009':'ZZ009'})
         assert r['balance_verified'] and r['identity_status']=='verified'
         login(c,'admin')
         edited=copy.deepcopy(created);edited['department']='检验二室'
@@ -91,12 +91,12 @@ def make_record(balance,ident='test1'):
         for j in range(1,4):
             v=rule['nominal']
             rows.append(dict(rule_index=i,repeat=j,candidate_id=f'{i}-{j}',value=v,unit='g',timestamp=i*30+j*5,original={'value':v,'unit':'g'},confirmed=True,evidence_confirmed=True,range_confirmed=True))
-    return dict(id=ident,status='confirming',identity_status='verified',balance_verified=True,operator='LY001',operator_name='李一',balance=balance,readings=rows,candidates=[dict(id=x['candidate_id'],timestamp=x['timestamp'],value=x['value'],unit=x['unit']) for x in rows],captured_at='2026-10-30T09:00',sha256='ab'*32,notes='无',checks={'clean':True,'level':True,'internal':'是'},review=None,duration=200,video='test.mp4',filename='test.mp4',size=100)
+    return dict(id=ident,status='confirming',identity_status='verified',balance_verified=True,operator='JY001',operator_name='李一',balance=balance,readings=rows,candidates=[dict(id=x['candidate_id'],timestamp=x['timestamp'],value=x['value'],unit=x['unit']) for x in rows],captured_at='2026-10-30T09:00',sha256='ab'*32,notes='无',checks={'clean':True,'level':True,'internal':'是'},review=None,duration=200,video='test.mp4',filename='test.mp4',size=100)
 
 def test_workflow_permissions_lock_and_reports():
     with TestClient(app) as c:
         assert c.get('/api/records').status_code==401
-        login(c,'LY001')
+        login(c,'JY001')
         assert c.put('/api/balances/TP001',json={}).status_code in (403,422)
         balance=c.get('/api/balances').json()[0]
         r=make_record(balance)
@@ -113,7 +113,7 @@ def test_workflow_permissions_lock_and_reports():
         assert c.post('/api/records/test1/review',json={'action':'confirm','opinion':'已核对证据','conclusion':'校验有效'}).status_code==403
         login(c,'QY001')
         assert c.post('/api/records/test1/review',json={'action':'return','opinion':'请核对第二次示值','conclusion':'校验有效'}).status_code==200
-        login(c,'LY001'); assert c.post('/api/records/test1/submit').status_code==200
+        login(c,'JY001'); assert c.post('/api/records/test1/submit').status_code==200
         login(c,'admin')
         image=Image.new('RGB',(200,60),'white');buf=io.BytesIO();image.save(buf,format='PNG')
         assert c.post('/api/users/QY001/signature',files={'file':('signature.png',buf.getvalue(),'image/png')}).status_code==200
@@ -131,7 +131,7 @@ def test_workflow_permissions_lock_and_reports():
             reader=PdfReader(io.BytesIO(res.content)); text=''.join(p.extract_text() for p in reader.pages)
             assert '电子天平' in text
             if kind!='inventory': assert '2026-10-30' in text
-        login(c,'LY001')
+        login(c,'JY001')
         assert c.get('/api/signature-preview').status_code==403
         assert c.get('/api/reports').status_code==403
         assert c.put('/api/records/test1/notes',json={'notes':'篡改','clean':True,'level':True,'internal':'是'}).status_code==409
@@ -140,16 +140,16 @@ def test_workflow_permissions_lock_and_reports():
         assert any(x['action']=='退回修改' for x in detail['audit'])
         exported=next(json.loads(x['detail'])['file'] for x in detail['audit'] if x['action']=='导出记录报告' and json.loads(x['detail'])['kind']=='daily')
         assert c.get('/api/report-files/'+exported).status_code==200
-        login(c,'LE002')
+        login(c,'JY002')
         assert c.get('/api/report-files/'+exported).status_code==403
 
 def test_identity_and_evidence_guards():
     with TestClient(app) as c:
-        login(c,'LY001'); b=c.get('/api/balances').json()[0]
+        login(c,'JY001'); b=c.get('/api/balances').json()[0]
         r=make_record(b,'mismatch');r['identity_status']='mismatch'
         with connect() as con:save(con,r)
         assert c.post('/api/records/mismatch/submit').status_code==400
-        login(c,'LE002')
+        login(c,'JY002')
         assert c.post('/api/records/mismatch/submit').status_code==403
         assert c.post('/api/logout').status_code==200
         assert c.get('/api/me').status_code==401
@@ -166,7 +166,7 @@ def test_real_mp4_upload_and_seek(monkeypatch):
     writer.release()
     content=video.read_bytes()
     with TestClient(app) as c:
-        login(c,'LY001')
+        login(c,'JY001')
         fields={'balance':'TP001','auto_analyze':'false','captured_at':'2026-10-30T10:00','date_reason':'核对原视频信息'}
         invalid=c.post('/api/records',data=fields,files={'file':('bad.mp4',b'not video','video/mp4')})
         assert invalid.status_code==400
@@ -182,10 +182,10 @@ def test_real_mp4_upload_and_seek(monkeypatch):
         assert stream.status_code==206 and len(stream.content)==100
         unknown=c.post(f'/api/records/{ident}/submit')
         assert unknown.status_code==400
-        login(c,'LE002')
+        login(c,'JY002')
         assert c.post(f'/api/records/{ident}/analyze',json={'roi':[0,0,1,1]}).status_code==403
 
-        login(c,'LY001')
+        login(c,'JY001')
         from backend import main, speech, vision
         from backend.reports import measurement_time
         def finish_vision(ident):
@@ -228,7 +228,7 @@ def test_date_confirmation_and_speech_api(monkeypatch):
     monkeypatch.setattr(main,'speech_available',lambda:True)
     monkeypatch.setattr(main,'transcribe_record',fake_transcribe)
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'speech-date');r['captured_at']='';r['date_confirmed']=False
         with connect() as con:save(con,r)
         assert c.post('/api/records/speech-date/submit').status_code==400
@@ -243,9 +243,9 @@ def test_date_confirmation_and_speech_api(monkeypatch):
         assert response.status_code==200,response.text
         assert response.json()['captured_at']=='2026-09-10T09:30'
         assert response.json()['date_evidence']['source']=='speech'
-        login(c,'LE002')
+        login(c,'JY002')
         assert c.put('/api/records/speech-date/date',json=body).status_code==403
-        login(c,'LY001');assert c.post('/api/records/speech-date/submit').status_code==200
+        login(c,'JY001');assert c.post('/api/records/speech-date/submit').status_code==200
         assert c.put('/api/records/speech-date/date',json=body).status_code==409
 
 def test_real_sample_roi_contains_all_digits_and_unit():
@@ -261,14 +261,14 @@ def test_real_sample_roi_contains_all_digits_and_unit():
 
 def test_saved_instrument_checks_do_not_confirm_identity():
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'checks-only');r.update(identity_status='unknown',balance_verified=False,checks={'clean':False,'level':False,'internal':'未确认'})
         with connect() as con:save(con,r)
         response=c.put('/api/records/checks-only/notes',json={'notes':'已核对仪器状态','clean':True,'level':True,'internal':'是'})
         assert response.status_code==200
         r=c.get('/api/records/checks-only').json()
         assert r['checks']=={'clean':True,'level':True,'internal':'是'}
-        assert r['checks_confirmation']['by']=='LY001'
+        assert r['checks_confirmation']['by']=='JY001'
         assert r['checks_confirmation']['at']
         assert r['identity_status']=='unknown' and not r['balance_verified']
         assert c.post('/api/records/checks-only/submit').status_code==400
@@ -276,24 +276,24 @@ def test_saved_instrument_checks_do_not_confirm_identity():
 def test_card_ocr_keeps_unregistered_codes_and_checks_match():
     from backend.identity import card_candidates,summarize,apply_identity_result
     def line(code,height=70,conf=.99):return {'text':code,'confidence':conf,'box':[[100,400],[300,400],[300,400+height],[100,400+height]]}
-    people={'LY001'};devices={'TP001':'TP001'}
+    people={'JY001'};devices={'TP001':'TP001'}
     hits=[]
-    for t in (18,18.5,19):hits+=card_candidates([line('JY001'),line('ID1',15),line('DZTP170911C',25)],t,544,people,devices)
+    for t in (18,18.5,19):hits+=card_candidates([line('JY099'),line('ID1',15),line('DZTP170911C',25)],t,544,people,devices)
     for t in (11,11.5,12):hits+=card_candidates([line('F001')],t,544,people,devices)
     options=summarize(hits)
-    assert {x['code'] for x in options}=={'JY001','F001'}
+    assert {x['code'] for x in options}=={'JY099','F001'}
     assert all(x['confirmed_by_frames'] for x in options)
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b)
     original=copy.deepcopy(r['readings'])
     apply_identity_result(r,{'status':'completed','candidates':options},people,devices)
-    assert r['detected_operator']=='JY001' and r['detected_balance']=='F001'
+    assert r['detected_operator']=='JY099' and r['detected_balance']=='F001'
     assert r['identity_status']=='mismatch' and not r['balance_verified']
     assert any('尚未' in w for w in r['identity_warnings'])
     assert r['readings']==original
     good=[]
-    for t in (40,40.5):good+=card_candidates([line('LY001'),line('TP001')],t,544,people,devices)
+    for t in (40,40.5):good+=card_candidates([line('JY001'),line('TP001')],t,544,people,devices)
     apply_identity_result(r,{'candidates':summarize(good)},people,devices)
     assert r['identity_status']=='verified' and r['balance_verified']
     conflict=good+card_candidates([line('JY002')],50,544,people,devices)+card_candidates([line('JY002')],50.5,544,people,devices)
@@ -308,22 +308,22 @@ def test_independent_card_scan_preserves_readings_and_permissions(monkeypatch):
         with connect() as con:
             from backend.store import get_record
             r=get_record(con,ident)
-            options=[{'kind':'person','code':'LY001','confirmed_by_frames':True,'frames':3,'timestamp':45}, {'kind':'balance','code':'TP001','confirmed_by_frames':True,'frames':3,'timestamp':40}]
-            apply_identity_result(r,{'status':'completed','candidates':options},{'LY001'},{'TP001':'TP001'});save(con,r)
+            options=[{'kind':'person','code':'JY001','confirmed_by_frames':True,'frames':3,'timestamp':45}, {'kind':'balance','code':'TP001','confirmed_by_frames':True,'frames':3,'timestamp':40}]
+            apply_identity_result(r,{'status':'completed','candidates':options},{'JY001'},{'TP001':'TP001'});save(con,r)
     monkeypatch.setattr(main,'scan_record_cards',fake_scan)
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'id-scan');r.update(identity_status='unknown',balance_verified=False)
         before=copy.deepcopy(r['readings'])
         with connect() as con:save(con,r)
         assert c.post('/api/records/id-scan/identity-ocr').status_code==200
         r=c.get('/api/records/id-scan').json()
-        assert r['detected_operator']=='LY001' and r['detected_balance']=='TP001'
+        assert r['detected_operator']=='JY001' and r['detected_balance']=='TP001'
         assert r['identity_status']=='verified' and r['balance_verified']
         assert r['readings']==before
-        login(c,'LE002');assert c.post('/api/records/id-scan/identity-ocr').status_code==403
+        login(c,'JY002');assert c.post('/api/records/id-scan/identity-ocr').status_code==403
         with connect() as con:r['status']='reviewed';save(con,r)
-        login(c,'LY001');assert c.post('/api/records/id-scan/identity-ocr').status_code==409
+        login(c,'JY001');assert c.post('/api/records/id-scan/identity-ocr').status_code==409
 
 def test_registration_login_ocr_matching_and_duplicate_protection():
     from backend.store import verify
@@ -413,7 +413,7 @@ def test_manual_confirmation_rejects_busy_circle_in_evidence_window(monkeypatch)
     monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),200,dtype=np.uint8))
     monkeypatch.setattr(main,'read_display',lambda image,mode:{'indicator':{'status':'present'}})
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'busy-manual')
         with connect() as con:save(con,r)
         body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'核对视频读数'}
@@ -475,7 +475,7 @@ def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
     from backend.acceptance import auto_accept_readings
     from backend.domain import assessment_issues
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
     r=automatic_record(b)
     assert auto_accept_readings(r)['accepted']==9
     assert assess(r)=='校验有效' and assessment_issues(r)==[]
@@ -504,7 +504,7 @@ def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
 def test_unit_visible_evidence_requires_the_weight_unit():
     from backend.acceptance import auto_accept_readings
     with TestClient(app) as client:
-        login(client,'LY001')
+        login(client,'JY001')
         balance=next(x for x in client.get('/api/balances').json() if x['code']=='TP001')
     r=automatic_record(dict(balance,stability_indicator='unit_visible'))
     r['stability_policy']='unit_visible_v1'
@@ -517,11 +517,11 @@ def test_unit_visible_evidence_requires_the_weight_unit():
 
 def test_auto_verify_api_submit_and_locked_history():
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=automatic_record(b,'auto-api')
         with connect() as con:save(con,r)
-        login(c,'LE002');assert c.post('/api/records/auto-api/auto-verify').status_code==403
-        login(c,'LY001');res=c.post('/api/records/auto-api/auto-verify')
+        login(c,'JY002');assert c.post('/api/records/auto-api/auto-verify').status_code==403
+        login(c,'JY001');res=c.post('/api/records/auto-api/auto-verify')
         assert res.status_code==200 and res.json()['automatic_verification']['accepted']==9
         assert c.get('/api/records/auto-api').json()['assessment_issues']==[]
         assert c.post('/api/records/auto-api/submit').json()['conclusion']=='校验有效'
@@ -554,9 +554,9 @@ def test_reused_video_rechecks_identity_and_rules_without_inference(monkeypatch)
     import backend.vision as vision
     from backend.recognition_cache import video_key
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=automatic_record(b,'video-cache');r.update(roi=[.1,.6,.9,.8],sha256='ab'*32)
-        card_lines=[{'text':text,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for text in ('LY001','TP001')]
+        card_lines=[{'text':text,'confidence':.99,'box':[[0,0],[200,0],[200,80],[0,80]]} for text in ('JY001','TP001')]
         observations=[{'timestamp':t,'width':544,'lines':card_lines} for t in (1,1.5)]
         bundle={'candidates':r['candidates'],'diagnostics':{'sampled':400,'parsed_frames':300,'performance':{'elapsed_seconds':123}},'card_observations':observations}
         vision.disk_cache.put(video_key(r),bundle)
@@ -568,10 +568,10 @@ def test_reused_video_rechecks_identity_and_rules_without_inference(monkeypatch)
         assert result['automatic_verification']['accepted']==9 and result['conclusion']=='校验有效'
         assert result['ocr_diagnostics']['performance']['cache']=='video'
         # 同视频换操作账号，复用视觉结果也不能复用身份结论。
-        changed=copy.deepcopy(r);changed.update(id='video-cache-mismatch',operator='LE002')
+        changed=copy.deepcopy(r);changed.update(id='video-cache-mismatch',operator='JY002')
         with connect() as con:save(con,changed)
         vision.analyze(changed['id'])
-        login(c,'LE002')
+        login(c,'JY002')
         result=c.get('/api/records/'+changed['id']).json()
         assert result['identity_status']=='mismatch' and result['conclusion']=='身份不一致'
 
@@ -582,12 +582,12 @@ def test_operator_read_scope_and_blank_manual_evidence(monkeypatch):
     monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),180,dtype=np.uint8))
     monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'unknown'},'parsed':None,'confidence':0})
     with TestClient(app) as c:
-        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'blank-proof');r['stability_policy']='circle_absent_v1'
         with connect() as con:save(con,r)
         body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'blank proof regression'}
         assert c.put('/api/records/blank-proof/reading',json=body).status_code==400
-        login(c,'LE002')
+        login(c,'JY002')
         assert not any(x['id']=='blank-proof' for x in c.get('/api/records').json())
         for suffix in ('','/video','/frame?t=1'):
             assert c.get('/api/records/blank-proof'+suffix).status_code==403
@@ -640,7 +640,7 @@ def test_catalog_templates_preview_and_historical_snapshots():
         video=DATA/'catalog-upload.mp4';writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),5,(320,240))
         for _ in range(15):writer.write(np.full((240,320,3),180,dtype=np.uint8))
         writer.release();content=video.read_bytes()
-        login(c,'LY001')
+        login(c,'JY001')
         fields={'balance':'CATALOG01','auto_analyze':'false','template_id':'audit-template'}
         uploaded=c.post('/api/records',data=fields,files={'file':('catalog.mp4',content,'video/mp4')})
         assert uploaded.status_code==200,uploaded.text
@@ -651,7 +651,7 @@ def test_catalog_templates_preview_and_historical_snapshots():
         group['active']=False
         assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==200
         assert c.get('/api/records/'+r['id']).json()['template']['title']=='模板第一版'
-        login(c,'LY001')
+        login(c,'JY001')
         assert c.post('/api/records',data=fields,files={'file':('catalog.mp4',content,'video/mp4')}).status_code==400
 
 
@@ -660,7 +660,7 @@ def test_spoken_weighing_calls_correlate_and_block_conflicts():
     calls=extract_calls([{'start':1,'end':3,'text':'两百克，第一次称量'},{'start':12,'end':14,'text':'第二次称量'},{'start':80,'end':83,'text':'五十克，第一次称量'}])
     assert [(x['mass_g'],x['repeat']) for x in calls]==[('200',1),('200',2),('50',1)]
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
     r=automatic_record(b);r['speech']={'weighing_calls':calls}
     associate_calls(r)
     assert r['readings'][0]['speech_evidence']['status']=='matched'
@@ -673,7 +673,7 @@ def test_legacy_manual_evidence_migration_preserves_locked_records():
     import json
     from backend.store import init,get_record
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
     for status in ('confirming','reviewed'):
         r=automatic_record(b,'legacy-'+status);r['status']=status;r['conclusion']='校验有效'
         r['readings'][0]['stability_evidence']['status']='operator_confirmed'
@@ -713,14 +713,14 @@ def test_verified_backup_restore_and_tamper_detection(tmp_path):
 
 def test_paged_records_keep_operator_scope_and_omit_large_diagnostics():
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         for index in range(3):
-            r=make_record(b,'page-scope-'+str(index));r['ocr_diagnostics']={'samples':['large']};r['operator']='LE002' if index==2 else 'LY001'
+            r=make_record(b,'page-scope-'+str(index));r['ocr_diagnostics']={'samples':['large']};r['operator']='JY002' if index==2 else 'JY001'
             with connect() as con:save(con,r)
-        page=c.get('/api/records',params={'paginated':'true','limit':1,'operator':'LY001'}).json()
+        page=c.get('/api/records',params={'paginated':'true','limit':1,'operator':'JY001'}).json()
         assert len(page['items'])==1 and page['total']>=2
-        assert page['items'][0]['operator']=='LY001' and 'ocr_diagnostics' not in page['items'][0]
-        assert c.get('/api/records?paginated=true&operator=LE002').json()['total']==0
+        assert page['items'][0]['operator']=='JY001' and 'ocr_diagnostics' not in page['items'][0]
+        assert c.get('/api/records?paginated=true&operator=JY002').json()['total']==0
         assert c.get('/api/records?paginated=true&limit=99999').status_code==422
         assert c.get('/api/backups').status_code==403
         login(c,'admin')
@@ -735,7 +735,7 @@ def test_device_preview_recognizes_registered_cards_and_enforces_permissions(mon
     monkeypatch.setattr(main,'ocr',lambda image:[{'text':'BALANCE: TP001','confidence':.99,'box':[[0,0],[250,0],[250,80],[0,80]]}])
     image=cv2.imencode('.jpg',np.full((240,320,3),180,dtype=np.uint8))[1].tobytes()
     with TestClient(app) as c:
-        login(c,'LY001')
+        login(c,'JY001')
         response=c.post('/api/device-preview',data={'timestamp':'2'},files={'file':('frame.jpg',image,'image/jpeg')})
         assert response.status_code==200 and response.json()['codes']==['TP001']
         assert c.post('/api/device-preview',files={'file':('bad.jpg',b'bad','image/jpeg')}).status_code==400
@@ -751,7 +751,7 @@ def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,d
     monkeypatch.setattr(main,'frame_at',lambda *a:frame)
     monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'absent'},'parsed':('200','g'),'confidence':.99})
     with TestClient(app) as c:
-        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=make_record(b,'proof-boundary-'+str(dark));r['roi']=[0,0,1,1]
         with connect() as con:save(con,r)
         response=c.put('/api/records/'+r['id']+'/reading',json={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'verify distinct visual evidence'})
@@ -762,7 +762,7 @@ def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,d
 def test_basic_balance_can_be_saved_without_calibration_plan():
     from backend.domain import assessment_issues
     with TestClient(app) as c:
-        login(c,'LY001')
+        login(c,'JY001')
         basic={'code':'BASIC01','unique':'ASSET-BASIC01','brand':'示例品牌','model':'MODEL-A','department':'检验室A','location':'台面1','maximum':'220','division':'0.1','correction':'手动触发','notes':'仅登记设备'}
         response=c.post('/api/balances',json=basic)
         assert response.status_code==201,response.text
@@ -817,7 +817,7 @@ def test_plan_assignment_versions_and_equipment_edit_keep_record_snapshots(monke
         plan['active']=False
         assert c.put('/api/calibration-plans/PLAN-A',json=plan).status_code==200
         assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==400
-        login(c,'LY001')
+        login(c,'JY001')
         assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==403
 
 
@@ -834,3 +834,68 @@ def test_existing_plan_is_materialized_before_self_assignment():
         basic={'code':'BASIC08','unique':'ASSET-BASIC08','brand':'示例品牌','model':'MODEL-C','department':'检验室C','maximum':'220','division':'0.1','plan_id':'existing-LEGACY07'}
         assigned=c.post('/api/balances',json=basic)
         assert assigned.status_code==201 and assigned.json()['rules']==b['rules']
+
+
+def test_operator_code_migration_keeps_passwords_evidence_and_locked_history(tmp_path):
+    import sqlite3
+    from backend.account_migration import migrate_operator_codes
+    con=sqlite3.connect(':memory:');con.row_factory=sqlite3.Row
+    con.executescript('CREATE TABLE users(code TEXT PRIMARY KEY,name TEXT,role TEXT,active INTEGER,password TEXT,signature TEXT);CREATE TABLE sessions(token TEXT,code TEXT,expires REAL);CREATE TABLE records(id TEXT PRIMARY KEY,body TEXT);CREATE TABLE user_code_aliases(old_code TEXT PRIMARY KEY,code TEXT);')
+    con.executemany('INSERT INTO users VALUES(?,?,?,?,?,?)',[('LY001','李一','operator',1,'preserved-hash-1',None),('LE002','李二','operator',1,'preserved-hash-2',None)])
+    con.execute('INSERT INTO sessions VALUES(?,?,?)',('old-session','LY001',9999999999))
+    with TestClient(app) as c:
+        login(c,'admin');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+    record=make_record(b,'migration-record');record.update(operator='LY001',detected_operator='JY001',identity_status='mismatch',identity_ocr={'candidates':[{'kind':'person','code':'JY001','confirmed_by_frames':True}]})
+    locked=dict(record,id='locked-migration',status='reviewed');locked_body=json.dumps(locked)
+    con.execute('INSERT INTO records VALUES(?,?)',(record['id'],json.dumps(record)));con.execute('INSERT INTO records VALUES(?,?)',(locked['id'],locked_body))
+    (tmp_path/'首次登录.txt').write_text('初始账号：admin / LY001 / LE002 / QY001\n初始密码：unchanged-test-secret\n',encoding='utf-8')
+    events=[]
+    with con:migrate_operator_codes(con,lambda *args:events.append(args),tmp_path)
+    assert con.execute('SELECT password FROM users WHERE code="JY001"').fetchone()[0]=='preserved-hash-1'
+    assert con.execute('SELECT password FROM users WHERE code="JY002"').fetchone()[0]=='preserved-hash-2'
+    assert con.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]==0
+    changed=json.loads(con.execute('SELECT body FROM records WHERE id=?',(record['id'],)).fetchone()[0])
+    assert changed['operator']=='LY001' and changed['identity_status']=='verified'
+    assert changed['readings']==record['readings']
+    assert con.execute('SELECT body FROM records WHERE id=?',(locked['id'],)).fetchone()[0]==locked_body
+    assert 'JY001 / JY002' in (tmp_path/'首次登录.txt').read_text(encoding='utf-8')
+    assert 'unchanged-test-secret' in (tmp_path/'首次登录.txt').read_text(encoding='utf-8')
+    count=len(events)
+    with con:migrate_operator_codes(con,lambda *args:events.append(args),tmp_path)
+    assert len(events)==count
+
+
+def test_renumbered_operator_keeps_legacy_scope_and_retired_code_is_reserved():
+    from backend.store import init
+    import backend.main as main
+    with TestClient(app) as c:
+        login(c,'admin');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        record=make_record(b,'legacy-owner');record['operator']='LY001'
+        with connect() as con:
+            save(con,record)
+            con.execute('UPDATE users SET code="LY001" WHERE code="JY001"')
+            con.execute('UPDATE users SET code="LE002" WHERE code="JY002"')
+        init()
+        login(c,'JY001')
+        assert 'LY001' in c.get('/api/me').json()['previous_codes']
+        legacy=c.get('/api/records/legacy-owner')
+        assert legacy.status_code==200 and legacy.json()['operator_current_code']=='JY001' and legacy.json()['operator']=='LY001'
+        assert any(r['id']=='legacy-owner' for r in c.get('/api/records?operator=JY001').json())
+        assert c.put('/api/records/legacy-owner/notes',json={'notes':'same owner after correction','clean':True,'level':True,'internal':'是'}).status_code==200
+        login(c,'JY002');assert c.get('/api/records/legacy-owner').status_code==403
+        assert c.post('/api/login',json={'code':'LY001','password':'TestPassword123!'}).status_code==401
+        main._registration_attempts.clear()
+        assert c.post('/api/register',json={'code':'LY001','name':'不能冒用','password':'TestPassword123!','confirm_password':'TestPassword123!'}).status_code==409
+
+
+def test_operator_code_collision_rolls_back_both_renames(tmp_path):
+    import sqlite3
+    from backend.account_migration import migrate_operator_codes
+    con=sqlite3.connect(':memory:');con.row_factory=sqlite3.Row
+    con.executescript('CREATE TABLE users(code TEXT PRIMARY KEY,name TEXT,role TEXT,active INTEGER);CREATE TABLE sessions(code TEXT);CREATE TABLE user_code_aliases(old_code TEXT PRIMARY KEY,code TEXT);')
+    con.executemany('INSERT INTO users VALUES(?,?,?,?)',[('LY001','李一','operator',1),('LE002','李二','operator',1),('JY002','其他人员','operator',1)])
+    con.commit()
+    with pytest.raises(ValueError):
+        with con:migrate_operator_codes(con,lambda *args:None,tmp_path)
+    assert {row['code'] for row in con.execute('SELECT code FROM users')}=={'LY001','LE002','JY002'}
+    assert con.execute('SELECT COUNT(*) FROM user_code_aliases').fetchone()[0]==0

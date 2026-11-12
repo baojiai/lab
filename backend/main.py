@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 import cv2
-from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify
+from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify, canonical_code, public_user
 from backend.domain import grams, assess, assessment_issues, stability_mode, stable_indicator_status
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.stability_review import review_stability
@@ -85,13 +85,13 @@ def roles(user, *allowed):
 def record(con, ident, user):
     r=get_record(con,ident)
     if not r: fail('记录不存在',404)
-    if user['role']=='operator' and r['operator']!=user['code']:
+    if user['role']=='operator' and canonical_code(r['operator'],con)!=user['code']:
         fail('仅可访问本人上传的校验记录',403)
     return r
 
 def editable(r,u):
     roles(u,'operator')
-    if r['operator']!=u['code']: fail('只能修改本人上传的记录',403)
+    if canonical_code(r['operator'])!=u['code']: fail('只能修改本人上传的记录',403)
     if r['status'] not in ('confirming','returned','failed'): fail('当前记录不可修改，请先由复核人员退回',409)
     if r.get('stability_review',{}).get('status')=='running':fail('正在复查稳定取点，请等待完成后修改',409)
 
@@ -133,6 +133,7 @@ def register(body:Registration,request:Request):
     if len(times)>=10:fail('注册尝试过多，请10分钟后重试',429)
     _registration_attempts[address]=times+[time.time()]
     with connect() as con:
+        if con.execute('SELECT 1 FROM user_code_aliases WHERE old_code=?',(body.code,)).fetchone():fail('该人员编号为已更正的历史编号，不能重新使用',409)
         con.execute('BEGIN IMMEDIATE')
         if con.execute('SELECT 1 FROM users WHERE code=? COLLATE NOCASE',(body.code,)).fetchone():
             fail('该人员编号已注册，请直接登录；忘记密码或账号停用请联系管理员',409)
@@ -157,7 +158,7 @@ def login(body: Login, request: Request, response: Response):
         con.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),u['code'],time.time()+28800))
         audit(con,dict(u),'登录',u['code'])
     response.set_cookie('lab_session',token,httponly=True,samesite='strict',max_age=28800,secure=os.getenv('COOKIE_SECURE')=='1')
-    return {k:u[k] for k in ('code','name','role')}
+    return public_user(u)
 
 @app.post('/api/logout')
 def logout(request:Request,response:Response,u=Depends(current)):
@@ -168,7 +169,7 @@ def logout(request:Request,response:Response,u=Depends(current)):
 
 @app.get('/api/me')
 def me(u=Depends(current)):
-    return {k:u[k] for k in ('code','name','role')}
+    return public_user(u)
 
 class Password(BaseModel):
     old: str
@@ -337,6 +338,7 @@ def user_save(code:str,body:UserInput,u=Depends(current)):
     if code==u['code'] and (not body.active or body.role!='admin'): fail('不能停用或降低自身管理员权限')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
+        if con.execute('SELECT 1 FROM user_code_aliases WHERE old_code=?',(body.code,)).fetchone():fail('该人员编号为已更正的历史编号，不能重新使用',409)
         duplicate=con.execute('SELECT code FROM users WHERE code=? COLLATE NOCASE',(code,)).fetchone()
         if duplicate and duplicate['code']!=code:fail('该人员编号已存在，大小写不同仍视为同一编号',409)
         old=con.execute('SELECT * FROM users WHERE code=?',(code,)).fetchone()
@@ -377,9 +379,11 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
     clauses=[];values=[]
     for field,value in (('balance.code',balance),('status',status),('conclusion',conclusion)):
         if value:clauses.append(f"json_extract(body,'$.{field}')=?");values.append(value)
-    if u['role']=='operator':clauses.append("json_extract(body,'$.operator')=?");values.append(u['code'])
+    if u['role']=='operator':
+        codes=[u['code']]+public_user(u)['previous_codes']
+        clauses.append("json_extract(body,'$.operator') IN ("+','.join('?' for _ in codes)+')');values.extend(codes)
     if operator:
-        clauses.append("instr(lower(json_extract(body,'$.operator')||json_extract(body,'$.operator_name')),lower(?))>0");values.append(operator)
+        clauses.append("instr(lower(json_extract(body,'$.operator')||json_extract(body,'$.operator_name')||COALESCE((SELECT code FROM user_code_aliases WHERE old_code=json_extract(body,'$.operator')),'')),lower(?))>0");values.append(operator)
     if start:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)>=?");values.append(start)
     if end:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)<=?");values.append(end)
     if attention:clauses.append("json_extract(body,'$.conclusion')<>'校验有效'")
@@ -389,6 +393,8 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
         query=f'SELECT {expression} AS body FROM records'+where+' ORDER BY rowid DESC'
         rows=[json.loads(x['body']) for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
+        aliases=dict(con.execute('SELECT old_code,code FROM user_code_aliases').fetchall())
+        for r in rows:r['operator_current_code']=aliases.get(r['operator'],r['operator'])
     return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
 
 @app.get('/api/records/{ident}')
@@ -397,6 +403,7 @@ def detail(ident:str,u=Depends(current)):
         r=record(con,ident,u)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
+        r['operator_current_code']=canonical_code(r['operator'],con)
     return r
 
 @app.post('/api/records')
@@ -554,7 +561,7 @@ def identity(ident:str,body:IdentityInput,u=Depends(current)):
         if not con.execute('SELECT 1 FROM users WHERE code=? AND role="operator"',(body.person,)).fetchone(): fail('人员编号不存在')
         if body.balance!=r['balance']['code']: fail('视频天平编号与上传时所选不一致，请重新上传到正确天平')
         old={'identity_status':r['identity_status'],'detected_operator':r.get('detected_operator')}
-        r.update(identity_status='verified' if body.person==r['operator'] else 'mismatch',balance_verified=True,identity_confirmation=body.model_dump())
+        r.update(identity_status='verified' if body.person==canonical_code(r['operator'],con) else 'mismatch',balance_verified=True,identity_confirmation=body.model_dump())
         save(con,r); audit(con,u,'依据视频核对编号',ident,{'before':old,'after':body.model_dump()})
     return r
 
@@ -698,7 +705,7 @@ def review(ident:str,body:Review,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
         if r['status']!='pending': fail('仅待复核记录可执行此操作',409)
-        if r['operator']==u['code']: fail('不能复核本人记录',403)
+        if canonical_code(r['operator'])==u['code']: fail('不能复核本人记录',403)
         if body.action=='return': r['status']='returned'
         else:
             calculated=assess(r)
