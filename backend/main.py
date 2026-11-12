@@ -24,6 +24,7 @@ from backend.stability_review import review_stability
 from backend.speech import available as speech_available, transcribe_record, subtitles
 from backend.identity import scan_record_cards
 from backend.acceptance import auto_accept_readings
+from backend.catalog import install_catalog, template_by_id, ensure_active_group, groups
 
 @asynccontextmanager
 async def lifespan(app):
@@ -309,7 +310,7 @@ def detail(ident:str,u=Depends(current)):
     return r
 
 @app.post('/api/records')
-async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=Form(''),date_reason:str=Form(''),auto_analyze:bool=Form(True),file:UploadFile=File(...),u=Depends(current)):
+async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=Form(''),date_reason:str=Form(''),auto_analyze:bool=Form(True),template_id:str=Form(''),file:UploadFile=File(...),u=Depends(current)):
     roles(u,'operator')
     if not file.filename.lower().endswith('.mp4'): fail('仅支持 MP4 视频')
     if captured_at:
@@ -321,6 +322,8 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
         if not b: fail('天平不存在')
         b=json.loads(b['body'])
         if not b['active']: fail('天平已停用')
+        ensure_active_group(con,b['weight_group'],fail)
+        group=next((g for g in groups(con) if g['code']==b['weight_group']),None)
     ident=secrets.token_hex(8); name=ident+'.mp4'; path=DATA/'videos'/name
     sha=hashlib.sha256(); size=0
     try:
@@ -338,8 +341,8 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
         raise
     with connect() as con:
         template_row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
-        template=json.loads(template_row['body']) if template_row else DEFAULT_TEMPLATE.copy()
-    r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],balance=b,template=template,status='confirming',stage='视频已保存，请框选显示区域后开始分析',progress=0,roi=None,identity_status='unknown',balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
+        template=template_by_id(con,template_id,'daily',fail) if template_id else (json.loads(template_row['body']) if template_row else DEFAULT_TEMPLATE.copy())
+    r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],balance=b,weight_group_snapshot=group,template=template,status='confirming',stage='视频已保存，请框选显示区域后开始分析',progress=0,roi=None,identity_status='unknown',balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
     jobs=[]
     if auto_analyze:
         if yolo_available():
@@ -530,7 +533,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
-        updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,confirmed=True,evidence_confirmed=True,range_confirmed=body.range_confirmed if r['balance']['dual'] else True)
+        updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,speech_reviewed=True,speech_evidence=(old.get('speech_evidence') or {}) if old else {},confirmed=True,evidence_confirmed=True,range_confirmed=body.range_confirmed if r['balance']['dual'] else True)
         if old: r['readings'].remove(old)
         r['readings'].append(updated); save(con,r)
         audit(con,u,'确认或修正示值',ident,{'before':old,'after':updated,'reason':body.reason})
@@ -698,7 +701,7 @@ def template_save(body:TemplateInput,u=Depends(current)):
 from backend.reports import generate_report
 
 @app.get('/api/reports')
-def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,u=Depends(current)):
+def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,render_preview:bool=False,template_id:str='',u=Depends(current)):
     roles(u,'reviewer','admin')
     with connect() as con:
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
@@ -707,9 +710,25 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
         bs=[json.loads(x['body']) for x in con.execute('SELECT body FROM balances')]
         if balance: bs=[b for b in bs if b['code']==balance]
         if kind!='inventory' and not rows: fail('所选范围内没有已复核记录')
-        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind}
-        path=generate_report(kind,rows,bs)
+        template=template_by_id(con,template_id,kind,fail) if template_id else None
+        if kind=='daily' and template_id:fail('单日记录使用创建时的模板快照，不能改写历史报告格式')
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'items':[{'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
+        path=generate_report(kind,rows[:1] if render_preview and kind=='daily' else rows,bs,template)
+        if render_preview:return FileResponse(path,media_type='application/pdf',filename=path.name,content_disposition_type='inline')
+        for r in rows:audit(con,u,'导出记录报告',r['id'],{'kind':kind,'file':path.name})
         audit(con,u,'导出PDF',kind,{'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows]})
     return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=path.name)
+
+install_catalog(app,current,roles,fail)
+
+@app.get('/api/report-files/{filename}')
+def saved_report(filename:str,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    if not re.fullmatch(r'(daily|range|inventory)-[a-f0-9]{12}\.(pdf|zip)',filename):fail('报告不存在',404)
+    with connect() as con:
+        found=any(json.loads(x['detail']).get('file')==filename for x in con.execute("SELECT detail FROM audit WHERE action='导出PDF'"))
+    path=DATA/'reports'/filename
+    if not found or not path.is_file():fail('报告不存在',404)
+    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=filename)
 
 app.mount('/',StaticFiles(directory=ROOT/'frontend',html=True),name='frontend')

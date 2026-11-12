@@ -25,7 +25,7 @@ def auto_accept_readings(record):
         try:
             start,end=float(proof['window_start']),float(proof['window_end'])
             timestamp=float(c['timestamp']);confidence=float(c['confidence'])
-            valid=(unambiguous and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
+            valid=(unambiguous and (row.get('speech_evidence',{}).get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
                    and record.get('stability_policy')==mode+'_v1'
                    and proof.get('mode')==mode and proof.get('status')=='verified'
                    and proof.get('indicator')==stable_indicator_status(mode) and end-start>=2-1e-6

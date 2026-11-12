@@ -41,7 +41,8 @@ def assess(record):
     abnormal = False
     for row in rows:
         rule = record['balance']['rules'][row['rule_index']]
-        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):
+        if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):return '过程无效'
+        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') !='verified':
             return '过程无效'
         if not row.get('confirmed') or not row.get('evidence_confirmed') or not row.get('range_confirmed'):
             return '过程无效'
@@ -67,7 +68,8 @@ def assessment_issues(record):
             label=f'{record["balance"]["rules"][i]["nominal"]}g 第{j}次'
             if len(matches)!=1:issues.append(label+'缺失或重复');continue
             x=matches[0]
-            if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') not in ('verified','operator_confirmed'):issues.append(label+'缺少有效稳定窗口')
+            if x.get('speech_evidence',{}).get('status')=='conflict' and not x.get('speech_reviewed'):issues.append(label+'与语音报次或砝码质量不一致，请回听并按原视频核对')
+            if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') !='verified':issues.append(label+'缺少有效稳定窗口')
             if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
             if not x.get('range_confirmed'):issues.append(label+'需核对双量程切换')
             value=grams(x['value'],x['unit']);rule=record['balance']['rules'][i]

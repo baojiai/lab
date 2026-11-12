@@ -15,6 +15,11 @@ from backend.vision import reading_from_lines
 from PIL import Image
 import pytest
 
+def sample_video():
+    root=Path(__file__).resolve().parent.parent
+    name='295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    return root/name if (root/name).is_file() else root/'video'/name
+
 def login(client,code):
     assert client.post('/api/login',json={'code':code,'password':'TestPassword123!'}).status_code==200
 
@@ -239,7 +244,7 @@ def test_date_confirmation_and_speech_api(monkeypatch):
 
 def test_real_sample_roi_contains_all_digits_and_unit():
     from backend.vision import preview_reading
-    source=Path(__file__).resolve().parent.parent/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    source=sample_video()
     if not source.exists():pytest.skip('客户示例视频未提供')
     bad=preview_reading(source,39,[.2916235689,.6747652044,.6804550256,.7592008766])
     assert bad['reading'] is None
@@ -378,7 +383,7 @@ def test_busy_circle_blocks_constant_reading_and_resets_stable_window():
 
 def test_real_circle_presence_and_unit_recognition_regression():
     from backend.vision import preview_reading,frame_at,crop,read_display
-    source=Path(__file__).resolve().parent.parent/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    source=sample_video()
     if not source.exists():pytest.skip('客户视频未提供')
     tight=[.107,.676,.841,.753]
     busy=preview_reading(source,35,tight)
@@ -442,7 +447,7 @@ def test_parallel_ocr_matches_serial_reference_on_real_key_frames():
     from backend.vision import frame_at,crop,read_display
     from backend.inference_runtime import ordered_map
     root=Path(__file__).resolve().parent.parent
-    source=root/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    source=sample_video()
     if not source.exists():pytest.skip('客户视频未提供')
     spec=importlib.util.spec_from_file_location('serial_test_reference',root/'tests/fixtures/vision_serial_reference.py')
     reference=importlib.util.module_from_spec(spec);spec.loader.exec_module(reference)
@@ -604,3 +609,73 @@ def test_configurable_repeats_and_limit_messages():
         assert c.put('/api/balances/TP001',json=b).status_code==422
         for rule in b['rules']:rule['repeats']=3
         assert c.put('/api/balances/TP001',json=b).status_code==200
+
+
+def test_catalog_templates_preview_and_historical_snapshots():
+    import cv2
+    import numpy as np
+    from pypdf import PdfReader
+    with TestClient(app) as c:
+        login(c,'admin')
+        body={'name':'审查模板','title':'模板第一版','kind':'daily','orientation':'landscape','columns':['weighing','value','time','result'],'footer':'审查尾注','active':True}
+        assert c.put('/api/templates/audit-template',json=body).status_code==200
+        preview=c.post('/api/template-preview',json=body)
+        assert preview.status_code==200 and 'inline' in preview.headers['content-disposition']
+        document=PdfReader(io.BytesIO(preview.content));text=''.join(p.extract_text() for p in document.pages)
+        assert '模板第一版' in text and '预览样本' in text
+        assert float(document.pages[0].mediabox.width)>float(document.pages[0].mediabox.height)
+        invalid=dict(body,columns=['value'])
+        assert c.put('/api/templates/bad-template',json=invalid).status_code==422
+        group={'name':'测试整盒','masses':['200','50','10'],'notes':'独立维护','active':True}
+        assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==200
+        b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        b=dict(b,code='CATALOG01',weight_group='AUDIT-GROUP')
+        assert c.post('/api/balances',json=b).status_code==201
+        video=DATA/'catalog-upload.mp4';writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'mp4v'),5,(320,240))
+        for _ in range(15):writer.write(np.full((240,320,3),180,dtype=np.uint8))
+        writer.release();content=video.read_bytes()
+        login(c,'LY001')
+        fields={'balance':'CATALOG01','auto_analyze':'false','template_id':'audit-template'}
+        uploaded=c.post('/api/records',data=fields,files={'file':('catalog.mp4',content,'video/mp4')})
+        assert uploaded.status_code==200,uploaded.text
+        r=uploaded.json();assert r['template']['title']=='模板第一版' and r['weight_group_snapshot']['name']=='测试整盒'
+        assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==403
+        login(c,'admin');body['title']='模板第二版';body['active']=False
+        assert c.put('/api/templates/audit-template',json=body).json()['version']==2
+        group['active']=False
+        assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==200
+        assert c.get('/api/records/'+r['id']).json()['template']['title']=='模板第一版'
+        login(c,'LY001')
+        assert c.post('/api/records',data=fields,files={'file':('catalog.mp4',content,'video/mp4')}).status_code==400
+
+
+def test_spoken_weighing_calls_correlate_and_block_conflicts():
+    from backend.speech_calls import extract_calls,associate_calls
+    calls=extract_calls([{'start':1,'end':3,'text':'两百克，第一次称量'},{'start':12,'end':14,'text':'第二次称量'},{'start':80,'end':83,'text':'五十克，第一次称量'}])
+    assert [(x['mass_g'],x['repeat']) for x in calls]==[('200',1),('200',2),('50',1)]
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+    r=automatic_record(b);r['speech']={'weighing_calls':calls}
+    associate_calls(r)
+    assert r['readings'][0]['speech_evidence']['status']=='matched'
+    r['readings'][0]['repeat']=3
+    associate_calls(r)
+    assert not r['readings'][0]['confirmed'] and assess(r)=='过程无效'
+
+
+def test_legacy_manual_evidence_migration_preserves_locked_records():
+    import json
+    from backend.store import init,get_record
+    with TestClient(app) as c:
+        login(c,'LY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+    for status in ('confirming','reviewed'):
+        r=automatic_record(b,'legacy-'+status);r['status']=status;r['conclusion']='校验有效'
+        r['readings'][0]['stability_evidence']['status']='operator_confirmed'
+        with connect() as con:con.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(r['id'],json.dumps(r)))
+    init()
+    with connect() as con:
+        editable=get_record(con,'legacy-confirming');locked=get_record(con,'legacy-reviewed')
+    assert editable['readings'][0]['stability_evidence']['status']=='requires_verification'
+    assert editable['conclusion']=='过程无效'
+    assert locked['readings'][0]['stability_evidence']['status']=='operator_confirmed'
+    assert locked['conclusion']=='校验有效'

@@ -394,6 +394,8 @@ def finish_analysis(ident,bundle,known,device_codes):
             counts[i]+=1
             readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
         r['readings']=readings
+        from backend.speech_calls import associate_calls
+        associate_calls(r)
         verification=auto_accept_readings(r)
         total=sum(rule.get('repeats',3) for rule in r['balance']['rules'])
         if candidates:r['stage']=f'分析完成，识别{len(candidates)}个候选，填入{len(readings)}/{total}项，自动采纳{verification["accepted"]}/{total}项'

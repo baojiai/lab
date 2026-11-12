@@ -58,6 +58,18 @@ def init():
         # 单进程服务重启后不把中断任务误显示为仍在执行。
         for row in con.execute('SELECT id,body FROM records').fetchall():
             r=json.loads(row['body'])
+            if r['status']!='reviewed':
+                invalidated=[]
+                for reading in r.get('readings',[]):
+                    proof=reading.get('stability_evidence',{})
+                    if proof.get('status')=='operator_confirmed':
+                        reading['previous_stability_evidence']=proof.copy()
+                        reading['stability_evidence']=dict(proof,status='requires_verification')
+                        reading['confirmed']=False
+                        invalidated.append(reading.get('candidate_id'))
+                if invalidated:
+                    save(con,r)
+                    audit(con,None,'旧人工稳定证据需重新验证',r['id'],{'candidates':invalidated})
             if r['status']=='analyzing':
                 r.update(status='failed',stage='服务重启导致分析中断，请重新分析')
                 save(con,r)

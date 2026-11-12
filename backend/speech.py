@@ -116,9 +116,11 @@ def transcribe_record(ident):
         with connect() as con:r=get_record(con,ident)
         rows=transcribe_file(DATA/'videos'/r['video'],lambda p:progress(ident,progress=min(p,99),message='正在本地识别视频语音'))
         candidates=extract_dates(rows)
+        from backend.speech_calls import extract_calls, associate_calls
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
-            r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,completed_at=now())
+            r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,weighing_calls=extract_calls(rows),completed_at=now())
+            associate_calls(r)
             adopted=None
             if not r.get('captured_at') and len(candidates)==1:
                 candidate=candidates[0]

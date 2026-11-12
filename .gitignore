@@ -31,3 +31,6 @@ htmlcov/
 # 本机一次性验证脚本读取本地账号和记录，不作为部署内容发布。
 /scripts/*_live.py
 /scripts/retry_ocr.py
+
+# Local customer video fixtures must never be uploaded.
+/video/

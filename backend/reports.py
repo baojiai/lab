@@ -28,8 +28,9 @@ def measurement_time(record, reading):
     timestamp=datetime.fromisoformat(captured)+timedelta(seconds=reading['timestamp'])
     return timestamp.strftime('%Y-%m-%d %H:%M')
 
-def generate_report(kind, rows, balances):
+def generate_report(kind, rows, balances, template=None):
     font()
+    template=template or (rows[0].get('template',{}) if kind=='daily' and rows else {})
     if kind=='daily' and len(rows)>1:
         target=DATA/'reports'/f'daily-{secrets.token_hex(6)}.zip'
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
@@ -46,14 +47,15 @@ def generate_report(kind, rows, balances):
         t.setStyle(TableStyle([('FONTNAME',(0,0),(-1,-1),'Chinese'),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e9eff3')),('GRID',(0,0),(-1,-1),.4,colors.HexColor('#bac8d0')),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7)]))
         return t
     story=[]
+    signature=lambda r:Image(str(DATA/'signatures'/r['review']['signature']),width=95,height=36,kind='proportional') if r['review'].get('signature') else p('签名预览示例（非正式报告）')
     if kind=='inventory':
-        story=[Paragraph('电子天平清单',title),p('生成时间：'+datetime.now().strftime('%Y-%m-%d %H:%M')),Spacer(1,12)]
+        story=[Paragraph(escape(template.get('title','电子天平清单')),title),p('生成时间：'+datetime.now().strftime('%Y-%m-%d %H:%M')),Spacer(1,12)]
         data=[['天平编号 / 唯一号','科室','量程(g) / d(mg)','砝码组 / 标称质量(g)','状态']]
         for b in balances:
             data.append([b['code']+' / '+b['unique'],b['department'],b['maximum']+' / '+b['division'],b['weight_group']+' / '+', '.join(x['nominal'] for x in b['rules']),'启用' if b['active'] else '停用'])
         story.append(table(data,[125,65,90,150,50]))
     elif kind=='range':
-        story=[Paragraph('电子天平日期范围校验统计记录',title),p('已复核记录；所有判定按g进行。签名仅表示完成复核。'),Spacer(1,12)]
+        story=[Paragraph(escape(template.get('title','电子天平日期范围校验统计记录')),title),p('已复核记录；所有判定按g进行。签名仅表示完成复核。'),Spacer(1,12)]
         data=[['拍摄日期 / 天平','标称质量(g)','测量示值 / 测量时间','校验结论','校验人 / 复核人']]
         for r in rows:
             for i,rule in enumerate(r['balance']['rules']):
@@ -64,10 +66,10 @@ def generate_report(kind, rows, balances):
                 data.append([r['captured_at'][:16]+' / '+r['balance']['code'],rule['nominal'],'; '.join(values) or '缺失',r['conclusion'],r['operator_name']+' / '+r['review']['name']])
         story.append(table(data,[110,55,185,60,70]))
         for r in rows:
-            story.extend([Spacer(1,10),p(f"记录 {r['id']} / 复核人 {r['review']['name']} / {r['review']['at']}"),Image(str(DATA/'signatures'/r['review']['signature']),width=95,height=36,kind='proportional')])
+            story.extend([Spacer(1,10),p(f"记录 {r['id']} / 复核人 {r['review']['name']} / {r['review']['at']}"),signature(r)])
     else:
         r=rows[0]; b=r['balance']
-        story=[Paragraph(escape(r.get('template',{}).get('title','电子天平日常校验记录表')),title)]
+        story=[Paragraph(escape(template.get('title','电子天平日常校验记录表')),title)]
         data=[['项目','记录内容'],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max(g) / d(mg)',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['校验日期',r['captured_at'].replace('T',' ')],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码唯一号（整盒）',b['weight_group']]]
         story.extend([table(data,[180,300]),Spacer(1,12)])
         data=[['砝码 / 次数','限度(g)','测量示值','换算(g)','测量时间','判定']]
@@ -78,9 +80,17 @@ def generate_report(kind, rows, balances):
                     g=grams(x['value'],x['unit']); ok=grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g')
                     data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),measurement_time(r,x),'符合' if ok else '超限'])
                 else: data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],'缺失','—','—','无效'])
-        story.extend([table(data,[60,115,75,65,110,55]),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),Image(str(DATA/'signatures'/r['review']['signature']),width=100,height=38,kind='proportional'),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('记录编号：'+r['id']),p('原视频 SHA256：'+r['sha256']),p(r.get('template',{}).get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
+        names=['weighing','limits','value','grams','time','result']
+        columns=template.get('columns',names)
+        indexes=[names.index(name) for name in columns]
+        data=[[row[i] for i in indexes] for row in data]
+        widths=[(60,115,75,65,110,55)[i] for i in indexes]
+        available=740 if template.get('orientation')=='landscape' else 480
+        widths=[w*available/sum(widths) for w in widths]
+        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('记录编号：'+r['id']),p('原视频 SHA256：'+r['sha256']),p(template.get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
     def footer(canvas,doc):
         canvas.setFont('Chinese',8); canvas.setFillColor(colors.HexColor('#667788'))
-        canvas.drawString(40,22,'衡准 · 实验室内部记录'); canvas.drawRightString(A4[0]-40,22,f'第 {doc.page} 页')
-    SimpleDocTemplate(str(target),pagesize=A4,rightMargin=35,leftMargin=35,topMargin=35,bottomMargin=40).build(story,onFirstPage=footer,onLaterPages=footer)
+        canvas.drawString(40,22,'衡准 · 实验室内部记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')
+    if kind!='daily' and template.get('footer'):story.append(p(template['footer']))
+    SimpleDocTemplate(str(target),pagesize=landscape(A4) if template.get('orientation')=='landscape' else A4,rightMargin=35,leftMargin=35,topMargin=35,bottomMargin=40).build(story,onFirstPage=footer,onLaterPages=footer)
     return target
