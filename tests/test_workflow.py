@@ -757,3 +757,80 @@ def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,d
         response=c.put('/api/records/'+r['id']+'/reading',json={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'verify distinct visual evidence'})
         assert response.status_code==400
         assert ('偏暗' if dark else '回零') in response.json()['detail']
+
+
+def test_basic_balance_can_be_saved_without_calibration_plan():
+    from backend.domain import assessment_issues
+    with TestClient(app) as c:
+        login(c,'LY001')
+        basic={'code':'BASIC01','unique':'ASSET-BASIC01','brand':'示例品牌','model':'MODEL-A','department':'检验室A','location':'台面1','maximum':'220','division':'0.1','correction':'手动触发','notes':'仅登记设备'}
+        response=c.post('/api/balances',json=basic)
+        assert response.status_code==201,response.text
+        b=response.json();assert b['rules']==[] and b['weight_group']=='' and b['model']=='MODEL-A'
+        assert not any(g['code']=='' for g in c.get('/api/weight-groups').json())
+        assert c.post('/api/balances',json=basic).status_code==409
+        bad=dict(basic,code='BASIC02');bad.pop('model')
+        assert c.post('/api/balances',json=bad).status_code==422
+        bad=dict(basic,code='BASIC03',dual=True)
+        assert c.post('/api/balances',json=bad).status_code==422
+        bad.update(maximum='120 / 41',division='0.1 / 0.01')
+        assert c.post('/api/balances',json=bad).status_code==201
+        blocked=c.post('/api/records',data={'balance':'BASIC01'},files={'file':('not-used.mp4',b'not video','video/mp4')})
+        assert blocked.status_code==400 and '校验方案' in blocked.json()['detail']
+        r=make_record(b,'unconfigured-record')
+        with connect() as con:save(con,r)
+        assert assess(r)=='过程无效' and any('校验方案' in issue for issue in assessment_issues(r))
+        assert c.get('/api/records/'+r['id']).status_code==200
+        assert c.post('/api/records/'+r['id']+'/submit').status_code==400
+        assert c.post('/api/records/'+r['id']+'/analyze',json={'roi':[0,0,1,1]}).status_code==400
+        assert c.put('/api/calibration-plans/forbidden',json={}).status_code in (403,422)
+
+
+def test_plan_assignment_versions_and_equipment_edit_keep_record_snapshots(monkeypatch):
+    import backend.main as main
+    monkeypatch.setattr(main,'analyze',lambda ident:None)
+    with TestClient(app) as c:
+        login(c,'admin');legacy=next(b for b in c.get('/api/balances').json() if b['code']=='TP001')
+        assert any(p['code']=='existing-TP001' for p in c.get('/api/calibration-plans').json())
+        plan={'name':'独立单量程方案','dual':False,'weight_group':legacy['weight_group'],'rules':legacy['rules'],'active':True}
+        assert c.put('/api/calibration-plans/PLAN-A',json=plan).json()['version']==1
+        basic={'code':'BASIC04','unique':'ASSET-BASIC04','brand':'示例品牌','model':'MODEL-B','department':'检验室B','maximum':'220','division':'0.1'}
+        assert c.post('/api/balances',json=basic).status_code==201
+        assigned=c.put('/api/balances/BASIC04/plan',json={'plan_id':'PLAN-A'})
+        assert assigned.status_code==200 and assigned.json()['plan_version']==1
+        b=assigned.json();r=make_record(b,'plan-snapshot')
+        with connect() as con:save(con,r)
+        plan['rules'][0]['upper']='200.2000'
+        assert c.put('/api/calibration-plans/PLAN-A',json=plan).json()['version']==2
+        master=next(x for x in c.get('/api/balances').json() if x['code']=='BASIC04')
+        assert master['plan_version']==1 and master['rules'][0]['upper']!='200.2000'
+        assert c.put('/api/balances/BASIC04/plan',json={'plan_id':'PLAN-A'}).json()['plan_version']==2
+        snapshot=c.get('/api/records/plan-snapshot').json()['balance']
+        assert snapshot['plan_version']==1 and snapshot['rules'][0]['upper']!='200.2000'
+        master=next(x for x in c.get('/api/balances').json() if x['code']=='BASIC04');master['notes']='仅更新设备备注'
+        edited=c.put('/api/balances/BASIC04',json=master).json()
+        assert edited['rules']==master['rules'] and edited['plan_version']==2
+        master.update(dual=True,maximum='120 / 41',division='0.1 / 0.01')
+        changed=c.put('/api/balances/BASIC04',json=master)
+        assert changed.status_code==200 and changed.json()['rules']==[]
+        assert c.put('/api/balances/BASIC04/plan',json={'plan_id':'PLAN-A'}).status_code==400
+        plan['active']=False
+        assert c.put('/api/calibration-plans/PLAN-A',json=plan).status_code==200
+        assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==400
+        login(c,'LY001')
+        assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==403
+
+
+def test_existing_plan_is_materialized_before_self_assignment():
+    with TestClient(app) as c:
+        login(c,'admin')
+        b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+        b.update(code='LEGACY07',unique='ASSET-LEGACY07',plan_id='',plan_version=0)
+        created=c.post('/api/balances',json=b)
+        assert created.status_code==201
+        b=created.json()
+        assert c.put('/api/balances/LEGACY07/plan',json={'plan_id':'existing-LEGACY07'}).status_code==200
+        assert any(p['code']=='existing-LEGACY07' for p in c.get('/api/calibration-plans').json())
+        basic={'code':'BASIC08','unique':'ASSET-BASIC08','brand':'示例品牌','model':'MODEL-C','department':'检验室C','maximum':'220','division':'0.1','plan_id':'existing-LEGACY07'}
+        assigned=c.post('/api/balances',json=basic)
+        assert assigned.status_code==201 and assigned.json()['rules']==b['rules']

@@ -50,7 +50,8 @@ def entries(con,prefix):
 def groups(con):
     saved={g['code']:g for g in entries(con,'weight-group:')}
     for row in con.execute('SELECT body FROM balances'):
-        b=json.loads(row['body']);code=b['weight_group']
+        b=json.loads(row['body']);code=b.get('weight_group','')
+        if not code:continue
         if code not in saved:saved[code]={'code':code,'name':code,'active':True,'masses':[],'notes':'','version':0}
         if saved[code]['version']==0:
             saved[code]['masses']=sorted(set(saved[code]['masses']+[r['nominal'] for r in b['rules']]),key=float)

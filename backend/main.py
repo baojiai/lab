@@ -24,6 +24,7 @@ from backend.stability_review import review_stability
 from backend.speech import available as speech_available, transcribe_record, subtitles
 from backend.identity import scan_record_cards
 from backend.acceptance import auto_accept_readings
+from backend.calibration import Rule, CalibrationPlan, validate_rules, configured, plans, load_plan, freeze_plan, attach_plan, require_configured
 from backend.catalog import install_catalog, template_by_id, ensure_active_group, groups
 
 @asynccontextmanager
@@ -182,37 +183,47 @@ def change_password(body:Password,u=Depends(current)):
         audit(con,u,'修改密码',u['code'])
     return {'ok':True}
 
-class Rule(BaseModel):
-    repeats:int=Field(default=3,ge=1,le=10)
-    nominal:str
-    lower:str
-    upper:str
-    range:str='单量程'
-
 class Balance(BaseModel):
     model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
     code:str=Field(pattern=r'^[A-Z0-9_-]{2,30}$')
     unique:str=Field(min_length=1,max_length=80)
-    department:str='检验一室'
+    department:str=Field(min_length=1,max_length=120)
+    brand:str=Field(default='',max_length=80)
+    model:str=Field(default='',max_length=80)
+    location:str=Field(default='',max_length=200)
+    notes:str=Field(default='',max_length=500)
+    plan_id:str=Field(default='',max_length=40)
+    plan_version:int=Field(default=0,ge=0)
     maximum:str
     division:str
     dual:bool=False
     stability_indicator:Literal['circle_absent','unit_visible']='circle_absent'
     active:bool=True
-    weight_group:str
+    weight_group:str=''
     correction:str='手动触发'
-    rules:list[Rule]=Field(min_length=3,max_length=3)
+    rules:list[Rule]=Field(default_factory=list,max_length=3)
 
     @field_validator('code',mode='before')
     @classmethod
     def normalize_code(cls,value):
         return value.strip().upper() if isinstance(value,str) else value
 
-    @field_validator('department','maximum','division','weight_group','correction')
+    @field_validator('department','maximum','division','correction')
     @classmethod
     def required_text(cls,value):
-        if not value: raise ValueError('请完整填写天平资料与砝码规则')
+        if not value: raise ValueError('请完整填写天平基本资料')
         return value
+
+    @model_validator(mode='after')
+    def equipment_details(self):
+        if len(self.rules) not in (0,3):raise ValueError('校验方案必须包含三个标准砝码，或暂不配置')
+        if not self.rules and (not self.brand.strip() or not self.model.strip()):
+            raise ValueError('请填写天平品牌和型号')
+        for label,value in (('最大量程',self.maximum),('分度值',self.division)):
+            parts=value.split('/')
+            if len(parts)!=(2 if self.dual else 1) or any(grams(p.strip(),'g')<=0 for p in parts):
+                raise ValueError(label+'须为正数；双量程请按“第一量程 / 第二量程”填写')
+        return self
 
 @app.get('/api/balances')
 def balances(u=Depends(current)):
@@ -238,18 +249,56 @@ async def device_preview(file:UploadFile=File(...),timestamp:float=Form(0),u=Dep
     return {'codes':sorted({devices.get(c['code'],c['code']) for c in candidates if c['kind']=='balance'})}
 
 def validate_balance_rules(body):
-    noms=[]
-    for rule in body.rules:
-        n,l,h=[grams(v,'g') for v in (rule.nominal,rule.lower,rule.upper)]
-        if not 0<l<=n<=h: fail('允许范围需满足 0 < 下限 ≤ 标称值 ≤ 上限')
-        noms.append(n)
-    if len(set(noms))!=3: fail('三个砝码标称值不能重复')
+    if body.rules:
+        validate_rules(body.rules)
+        if not body.weight_group:fail('校验方案需要指定整盒砝码组')
+
+@app.get('/api/calibration-plans')
+def list_calibration_plans(u=Depends(current)):
+    with connect() as con:result=plans(con)
+    return [p for p in result if p['active'] or u['role']!='operator']
+
+@app.put('/api/calibration-plans/{code}')
+def save_calibration_plan(code:str,body:CalibrationPlan,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{2,40}',code):fail('方案编号须为2～40位字母、数字、下划线或短横线')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        if not any(g['code']==body.weight_group and g['active'] for g in groups(con)):fail('请先维护并启用对应砝码组')
+        old=next((p for p in plans(con) if p['code']==code),{})
+        out=dict(body.model_dump(),version=old.get('version',0)+1)
+        con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('plan:'+code,json.dumps(out,ensure_ascii=False)))
+        audit(con,u,'发布校验方案',code,{'before':old,'after':out})
+    return dict(out,code=code)
+
+class PlanAssignment(BaseModel):
+    plan_id:str=Field(min_length=2,max_length=40)
+
+@app.put('/api/balances/{code}/plan')
+def assign_calibration_plan(code:str,body:PlanAssignment,u=Depends(current)):
+    roles(u,'admin','reviewer')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        row=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
+        if not row:fail('天平不存在',404)
+        before=json.loads(row['body']);plan=load_plan(con,body.plan_id,fail)
+        ensure_active_group(con,plan['weight_group'],fail)
+        out=attach_plan(before,plan,fail)
+        freeze_plan(con,plan)
+        con.execute('UPDATE balances SET body=? WHERE code=?',(json.dumps(out,ensure_ascii=False),code))
+        audit(con,u,'关联天平校验方案',code,{'before':before,'after':out})
+    return out
 
 @app.post('/api/balances',status_code=201)
 def balance_create(body:Balance,u=Depends(current)):
     roles(u,'operator','admin','reviewer')
     validate_balance_rules(body)
     with connect() as con:
+        if body.plan_id:
+            plan=load_plan(con,body.plan_id,fail)
+            ensure_active_group(con,plan['weight_group'],fail)
+            body=Balance(**attach_plan(body.model_dump(),plan,fail))
+            freeze_plan(con,plan)
         inserted=con.execute('INSERT INTO balances VALUES(?,?) ON CONFLICT(code) DO NOTHING',(body.code,body.model_dump_json()))
         if not inserted.rowcount: fail('该天平编号已录入，请使用已有天平；如需修改资料请联系管理员或复核人员',409)
         audit(con,u,'录入新天平',body.code,body.model_dump())
@@ -261,8 +310,11 @@ def balance_save(code:str,body:Balance,u=Depends(current)):
     if code!=body.code: fail('编号不一致')
     validate_balance_rules(body)
     with connect() as con:
+        old=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
+        if old and json.loads(old['body'])['dual']!=body.dual:
+            body=Balance(**dict(body.model_dump(),rules=[],weight_group='',plan_id='',plan_version=0))
         con.execute('INSERT OR REPLACE INTO balances VALUES(?,?)',(code,body.model_dump_json()))
-        audit(con,u,'维护天平规则',code,body.model_dump())
+        audit(con,u,'维护天平基本资料',code,body.model_dump())
     return body
 
 @app.get('/api/users')
@@ -360,6 +412,8 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
         if not b: fail('天平不存在')
         b=json.loads(b['body'])
         if not b['active']: fail('天平已停用')
+        if auto_analyze:require_configured(b,fail)
+        if b.get('plan_id'):load_plan(con,b['plan_id'],fail)
         ensure_active_group(con,b['weight_group'],fail)
         group=next((g for g in groups(con) if g['code']==b['weight_group']),None)
     ident=secrets.token_hex(8); name=ident+'.mp4'; path=DATA/'videos'/name
@@ -442,12 +496,14 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
         if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后开始示值分析')
         if r['readings'] and r.get('analyzed_at'): fail('已有分析结果，请新建记录以保留原始识别值',409)
-        updated_balance=current_balance_for_analysis(con,r) if body.refresh_balance else r['balance']
+        updated_balance=current_balance_for_analysis(con,r) if body.refresh_balance or not configured(r['balance']) else r['balance']
+        require_configured(updated_balance,fail)
         if r.get('analyzed_at'):
             r.setdefault('analysis_history',[]).append({k:r.get(k) for k in ('analyzed_at','balance','roi','cards','candidates','readings','ocr_diagnostics','ocr_warnings','stage','stability_policy')})
         if updated_balance!=r['balance']:
             audit(con,u,'重新分析时更新天平资料',ident,{'before':r['balance'],'after':updated_balance})
             r['balance']=updated_balance
+            r['weight_group_snapshot']=next((g for g in groups(con) if g['code']==updated_balance['weight_group']),None)
         r.update(status='analyzing',roi=body.roi,progress=0,stage='等待本地识别',analyzed_at=now())
         save(con,r); audit(con,u,'开始分析',ident,body.model_dump())
     tasks.add_task(analyze,ident)
@@ -532,6 +588,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
     if not body.evidence_confirmed: fail('请先播放证据并确认本次称量实际存在')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        require_configured(r['balance'],fail)
         if body.repeat>r['balance']['rules'][body.rule_index].get('repeats',3):fail('称量次数超过本记录规则要求')
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
         if not c: fail('必须先定位原视频证据，不能直接补造读数')
@@ -620,6 +677,7 @@ def notes(ident:str,body:Notes,u=Depends(current)):
 def submit(ident:str,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        require_configured(r['balance'],fail)
         if r.get('speech',{}).get('status')=='running': fail('语音仍在转写，请等待完成后提交')
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后提交')
         if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请在汇总中核对拍摄日期')

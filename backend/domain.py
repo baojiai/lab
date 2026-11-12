@@ -31,6 +31,7 @@ def assess(record):
         return '身份不一致'
     if record.get('identity_status') != 'verified' or not record.get('balance_verified'):
         return '过程无效'
+    if len(record['balance'].get('rules',[]))!=3 or not record['balance'].get('weight_group'):return '过程无效'
     checks=record.get('checks',{})
     if not checks.get('clean') or not checks.get('level') or checks.get('internal') not in ('是','NA'):
         return '过程无效'
@@ -61,6 +62,9 @@ def assessment_issues(record):
     if not checks.get('clean'):issues.append('尚未确认天平清洁')
     if not checks.get('level'):issues.append('尚未确认水平调节')
     if checks.get('internal') not in ('是','NA'):issues.append('内部校正未通过或未确认')
+    if len(record['balance'].get('rules',[]))!=3:
+        issues.append('该天平尚未关联校验方案，请先在基础资料中配置')
+        return issues
     rows=record.get('readings',[])
     for i in range(3):
         for j in range(1,record['balance']['rules'][i].get('repeats',3)+1):
