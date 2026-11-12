@@ -174,6 +174,7 @@ def test_real_mp4_upload_and_seek(monkeypatch):
         login(c,'LE002')
         assert c.post(f'/api/records/{ident}/analyze',json={'roi':[0,0,1,1]}).status_code==403
 
+        login(c,'LY001')
         from backend import main, speech, vision
         from backend.reports import measurement_time
         def finish_vision(ident):
@@ -559,5 +560,25 @@ def test_reused_video_rechecks_identity_and_rules_without_inference(monkeypatch)
         changed=copy.deepcopy(r);changed.update(id='video-cache-mismatch',operator='LE002')
         with connect() as con:save(con,changed)
         vision.analyze(changed['id'])
+        login(c,'LE002')
         result=c.get('/api/records/'+changed['id']).json()
         assert result['identity_status']=='mismatch' and result['conclusion']=='身份不一致'
+
+
+def test_operator_read_scope_and_blank_manual_evidence(monkeypatch):
+    import backend.main as main
+    import numpy as np
+    monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),180,dtype=np.uint8))
+    monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'unknown'},'parsed':None,'confidence':0})
+    with TestClient(app) as c:
+        login(c,'LY001');b=c.get('/api/balances').json()[0]
+        r=make_record(b,'blank-proof');r['stability_policy']='circle_absent_v1'
+        with connect() as con:save(con,r)
+        body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'blank proof regression'}
+        assert c.put('/api/records/blank-proof/reading',json=body).status_code==400
+        login(c,'LE002')
+        assert not any(x['id']=='blank-proof' for x in c.get('/api/records').json())
+        for suffix in ('','/video','/frame?t=1'):
+            assert c.get('/api/records/blank-proof'+suffix).status_code==403
+        login(c,'QY001')
+        assert c.get('/api/records/blank-proof').status_code==200

@@ -73,9 +73,11 @@ def current(request: Request):
 def roles(user, *allowed):
     if user['role'] not in allowed: fail('当前账号无此操作权限',403)
 
-def record(con, ident):
+def record(con, ident, user):
     r=get_record(con,ident)
     if not r: fail('记录不存在',404)
+    if user['role']=='operator' and r['operator']!=user['code']:
+        fail('仅可访问本人上传的校验记录',403)
     return r
 
 def editable(r,u):
@@ -295,12 +297,12 @@ def signature_preview(u=Depends(current)):
 def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',u=Depends(current)):
     with connect() as con:
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid DESC')]
-    return [r for r in rows if (not balance or r['balance']['code']==balance) and (not operator or operator.lower() in (r['operator']+r['operator_name']).lower()) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not status or r['status']==status) and (not conclusion or r['conclusion']==conclusion)]
+    return [r for r in rows if (u['role']!='operator' or r['operator']==u['code']) and (not balance or r['balance']['code']==balance) and (not operator or operator.lower() in (r['operator']+r['operator_name']).lower()) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not status or r['status']==status) and (not conclusion or r['conclusion']==conclusion)]
 
 @app.get('/api/records/{ident}')
 def detail(ident:str,u=Depends(current)):
     with connect() as con:
-        r=record(con,ident)
+        r=record(con,ident,u)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
     return r
@@ -382,7 +384,7 @@ class PreviewInput(BaseModel):
 def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
     validate_roi(body.roi)
     with connect() as con:
-        r=record(con,ident)
+        r=record(con,ident,u)
         if body.refresh_balance:
             editable(r,u)
             r['balance']=current_balance_for_analysis(con,r)
@@ -394,7 +396,7 @@ def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
 def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(current)):
     validate_roi(body.roi)
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后开始示值分析')
         if r['readings'] and r.get('analyzed_at'): fail('已有分析结果，请新建记录以保留原始识别值',409)
@@ -411,12 +413,12 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
 
 @app.get('/api/records/{ident}/video')
 def video(ident:str,u=Depends(current)):
-    with connect() as con: r=record(con,ident)
+    with connect() as con: r=record(con,ident,u)
     return FileResponse(DATA/'videos'/r['video'],media_type='video/mp4')
 
 @app.get('/api/records/{ident}/frame')
 def frame(ident:str,t:float=0,u=Depends(current)):
-    with connect() as con: r=record(con,ident)
+    with connect() as con: r=record(con,ident,u)
     if not 0<=t<r['duration']: fail('时间超出视频范围')
     image=frame_at(DATA/'videos'/r['video'],t)
     ok,buf=cv2.imencode('.jpg',image)
@@ -429,7 +431,7 @@ class EvidenceInput(BaseModel):
 @app.post('/api/records/{ident}/evidence')
 def evidence(ident:str,body:EvidenceInput,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         if body.timestamp>=r['duration']: fail('时间超出视频范围')
         image=frame_at(DATA/'videos'/r['video'],body.timestamp)
         cid=secrets.token_hex(6)
@@ -447,7 +449,7 @@ class IdentityInput(EvidenceInput):
 @app.post('/api/records/{ident}/identity')
 def identity(ident:str,body:IdentityInput,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后核对')
         if body.timestamp>=r['duration']/2: fail('请定位视频前半段的编号卡片')
         frame_at(DATA/'videos'/r['video'],body.timestamp)
@@ -461,7 +463,7 @@ def identity(ident:str,body:IdentityInput,u=Depends(current)):
 @app.post('/api/records/{ident}/identity-ocr')
 def start_identity_ocr(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片正在识别，请等待完成',409)
         if r.get('identity_ocr'):r.setdefault('identity_ocr_history',[]).append(r['identity_ocr'])
         r['identity_ocr']={'status':'running','progress':0,'message':'准备扫描视频前半段的人员与天平卡片','started_at':now()}
@@ -487,15 +489,14 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
     if val==0: fail('空载零值不能作为称量结果')
     if not body.evidence_confirmed: fail('请先播放证据并确认本次称量实际存在')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
         if not c: fail('必须先定位原视频证据，不能直接补造读数')
         mode=stability_mode(r['balance'])
         stable_status=stable_indicator_status(mode)
         stability=c.get('stability_evidence',{})
-        if stability.get('status')!='verified':
+        if stability.get('status')!='verified' or not c.get('value') or grams(c['value'],c['unit'])!=val:
             if not body.instrument_stability_confirmed:fail('请确认该天平的稳定条件已满足，且示值连续稳定至少2秒')
-            unknown=False
             for offset in (-2,-1.5,-1,-.5,0):
                 t=c['timestamp']+offset
                 if t<0:fail('证据时间不足2秒，请选择稳定后的画面')
@@ -503,8 +504,27 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
                 roi=r.get('roi') or (detect(f) if r.get('analyzed_at') and yolo_available() else None)
                 result=read_display(crop(f,roi) if roi else f,mode)
                 if mode=='circle_absent' and result['indicator']['status']=='present':fail('证据窗口内仍存在不稳定圆圈，请等待圆圈消失后连续稳定2秒，再定位证据')
-                unknown |= result['indicator']['status']!=stable_status
-            stability={'mode':mode,'status':'operator_confirmed' if unknown else 'verified','window_start':c['timestamp']-2,'window_end':c['timestamp'],'window_seconds':2,'confirmed_by':u['code'],'reason':body.reason}
+                parsed=result.get('parsed')
+                if (result['indicator']['status']!=stable_status or not parsed
+                    or result.get('confidence',0)<.8 or grams(*parsed)!=val):
+                    fail('视频证据未能验证该示值连续稳定2秒，请调整显示选框并重新定位；无法确认的称量应保留为过程无效')
+            # A second timestamp on the same plateau is not a second weighing.
+            neighbours=[x for x in r['readings'] if (x['rule_index'],x['repeat'])!=(body.rule_index,body.repeat)]
+            previous=max((x['timestamp'] for x in neighbours if x['timestamp']<c['timestamp']),default=None)
+            following=min((x['timestamp'] for x in neighbours if x['timestamp']>c['timestamp']),default=None)
+            for left,right in ((previous,c['timestamp']),(c['timestamp'],following)):
+                if left is None or right is None:continue
+                unloaded=False
+                for step in range(1,max(1,int((right-left-2)*2))):
+                    f=frame_at(DATA/'videos'/r['video'],left+step*.5)
+                    box=r.get('roi') or detect(f)
+                    if box is None:continue
+                    observed=read_display(crop(f,box),mode)
+                    parsed=observed.get('parsed')
+                    if parsed and observed.get('confidence',0)>=.8 and grams(*parsed)==0:
+                        unloaded=True;break
+                if not unloaded:fail('相邻称量之间未找到清晰的卸载回零证据，不能把同一次称量拆为多次')
+            stability={'mode':mode,'status':'verified','indicator':stable_status,'window_start':c['timestamp']-2,'window_end':c['timestamp'],'window_seconds':2,'confirmed_by':u['code'],'reason':body.reason}
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
@@ -517,7 +537,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
 @app.post('/api/records/{ident}/stability-review')
 def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         if not r['readings'] or not (r.get('roi') or yolo_available()):fail('需要已有显示区域和称量候选才能复查稳定取点')
         r['stability_review']={'status':'running','progress':0,'message':'正在按天平规则复查连续稳定窗口'}
         save(con,r);audit(con,u,'开始复查稳定取点',ident)
@@ -527,7 +547,7 @@ def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
 @app.post('/api/records/{ident}/auto-verify')
 def verify_automatic_readings(ident:str,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         result=auto_accept_readings(r)
         save(con,r);audit(con,u,'自动核验已有稳定示值',ident,result)
     return r
@@ -542,7 +562,7 @@ class Notes(BaseModel):
 @app.put('/api/records/{ident}/notes')
 def notes(ident:str,body:Notes,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
         r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
         if r['balance']['dual'] and body.range_confirmed is not None:
@@ -553,7 +573,7 @@ def notes(ident:str,body:Notes,u=Depends(current)):
 @app.post('/api/records/{ident}/submit')
 def submit(ident:str,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
         if r.get('speech',{}).get('status')=='running': fail('语音仍在转写，请等待完成后提交')
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后提交')
         if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请在汇总中核对拍摄日期')
@@ -572,7 +592,7 @@ class Review(BaseModel):
 def review(ident:str,body:Review,u=Depends(current)):
     roles(u,'reviewer')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
         if r['status']!='pending': fail('仅待复核记录可执行此操作',409)
         if r['operator']==u['code']: fail('不能复核本人记录',403)
         if body.action=='return': r['status']='returned'
@@ -606,7 +626,7 @@ def health(u=Depends(current)):
 @app.post('/api/records/{ident}/speech')
 def start_speech(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         if r.get('speech',{}).get('status')=='running':fail('语音正在识别，请等待完成',409)
         if not speech_available():fail('本地语音模型尚未准备好，请联系部署人员配置模型，或手动确认日期',503)
         if r.get('speech'):r.setdefault('speech_history',[]).append(r['speech'])
@@ -617,7 +637,7 @@ def start_speech(ident:str,tasks:BackgroundTasks,u=Depends(current)):
 
 @app.get('/api/records/{ident}/subtitles')
 def get_subtitles(ident:str,format:Literal['vtt','srt']='vtt',u=Depends(current)):
-    with connect() as con:r=record(con,ident)
+    with connect() as con:r=record(con,ident,u)
     speech=r.get('speech',{})
     if speech.get('status')!='completed':fail('字幕尚未生成',404)
     return Response(subtitles(speech['segments'],format),media_type='text/vtt' if format=='vtt' else 'text/plain',headers={'Content-Disposition':f'attachment; filename="{ident}.{format}"'})
@@ -636,7 +656,7 @@ def confirm_date(ident:str,body:DateConfirmation,u=Depends(current)):
         if not 1900<=dt.year<=2099:fail('年份应在1900至2099之间')
     except ValueError:fail('请输入有效的拍摄日期')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
         if r.get('speech',{}).get('status')=='running':fail('语音仍在转写，请等待完成后确认日期')
         candidate=None
         if body.candidate_id:
