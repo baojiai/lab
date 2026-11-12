@@ -9,3 +9,16 @@
 .reading-status{font-size:12px;font-weight:600}.reading-confirmed .reading-status{color:#17613d}.reading-attention .reading-status,.reading-reasons{color:#a42c32}
 .reading-reasons{font-size:12px;line-height:1.7;padding-left:18px;margin:12px 0 0}
 .reading.reading-confirmed:hover{border-color:#287e4a}.reading.reading-attention:hover{border-color:#b83139}
+
+.video-col{position:static}.review-overview{background:white;border:1px solid var(--line);border-radius:10px;padding:24px;margin-bottom:24px}
+.review-overview-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.review-overview h2{margin-bottom:9px}.review-overview p{font-size:12px;line-height:1.8;color:#617580}.review-overview-head button{white-space:nowrap}
+.review-checklist{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}.review-check{display:flex;flex-direction:column;gap:7px;text-align:left;line-height:1.6}.review-check span{font-size:12px}
+.review-check.ready,.instrument-check.ready{background:#f0faf4;border:1px solid #8bbf9c;color:#17613d}.review-check.needs-attention,.instrument-check.needs-attention{background:#fff4f3;border:1px solid #db9999;color:#a42c32}
+.review-open-items{border-top:1px solid #edf1f4;margin-top:18px;padding-top:16px;font-size:13px}.review-open-items ul{margin:10px 0;line-height:1.9;color:#a42c32}.review-open-items p{margin:0}
+.instrument-checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.instrument-check{display:flex;flex-direction:column;gap:9px;padding:14px;border-radius:6px}.instrument-check span{font-size:12px}
+.detail-evidence{background:white;border:1px solid var(--line);border-radius:10px;margin-bottom:22px}.detail-evidence>summary{padding:18px 22px;cursor:pointer;color:#526d78}.detail-evidence .panel{border:0;margin-bottom:0}
+#detail-instrument,#detail-identity,#detail-readings,#detail-date{scroll-margin-top:20px}
+@media(max-width:1100px){.review-checklist{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:700px){.review-overview{padding:18px}.review-overview-head{flex-direction:column}.review-checklist{grid-template-columns:1fr 1fr}.instrument-checks{grid-template-columns:1fr}}
+
+.video-col .mono{overflow-wrap:anywhere}
