@@ -18,7 +18,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 import cv2
 from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify, canonical_code, public_user
-from backend.domain import grams, assess, assessment_issues, stability_mode, stable_indicator_status
+from backend.domain import grams, assess, assessment_issues, reading_status, stability_mode, stable_indicator_status
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.stability_review import review_stability
 from backend.speech import available as speech_available, transcribe_record, subtitles
@@ -403,6 +403,7 @@ def detail(ident:str,u=Depends(current)):
         r=record(con,ident,u)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
+        r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
 

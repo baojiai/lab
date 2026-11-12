@@ -83,6 +83,25 @@ def assessment_issues(record):
     if len(rows)>len(expected_slots(record['balance'])):issues.append('称量记录多于规则要求，需核对分配')
     return issues
 
+def reading_status(record,rule_index,repeat):
+    """Presentation status; keep confirmation distinct from an in-range reading."""
+    rule=record['balance']['rules'][rule_index]
+    row=next((x for x in record.get('readings',[]) if x['rule_index']==rule_index and x['repeat']==repeat),None)
+    reasons=[]
+    if row is None:
+        return dict(rule_index=rule_index,repeat=repeat,state='attention',label='缺少称量',reasons=['缺少本次称量证据'])
+    value=grams(row['value'],row['unit'])
+    out_of_range=not Decimal(rule['lower'])<=value<=Decimal(rule['upper'])
+    if value<Decimal(rule['lower']):reasons.append(f"低于下限 {rule['lower']} g")
+    elif value>Decimal(rule['upper']):reasons.append(f"超出上限 {rule['upper']} g")
+    if not row.get('confirmed'):reasons.append('尚未确认，请核对原视频')
+    if not row.get('evidence_confirmed'):reasons.append('称量证据尚未确认')
+    if not row.get('range_confirmed'):reasons.append('量程操作尚未确认')
+    if record.get('stability_policy') and row.get('stability_evidence',{}).get('status')!='verified':reasons.append('稳定窗口尚未通过验证')
+    if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):reasons.append('语音报次或砝码质量不一致，需回听核对')
+    label=('已确认 · 读数超限' if row.get('confirmed') else '读数超限 · 待确认') if out_of_range else ('待处理' if reasons else '已确认 · 范围内')
+    return dict(rule_index=rule_index,repeat=repeat,state='attention' if reasons else 'confirmed',label=label,reasons=reasons)
+
 class StableCollector:
     """连续稳定2秒；零值重新武装；读数缺失/暗屏打断稳定计时。"""
     def __init__(self, seconds=2, zero_tolerance='0'):

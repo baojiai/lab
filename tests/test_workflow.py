@@ -918,3 +918,22 @@ def test_entered_date_is_compared_to_speech_without_being_overwritten(monkeypatc
         result=c.get('/api/records/'+r['id']).json()
         assert result['captured_at']=='2026-09-11T10:00' and result['date_reason']==''
         assert result['speech']['date_match']['status']=='conflict'
+
+
+def test_reading_colors_distinguish_pending_from_confirmed_out_of_range():
+    from backend.domain import reading_status
+    with TestClient(app) as c:
+        login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
+    r=make_record(b,'color-status')
+    assert reading_status(r,0,1)['state']=='confirmed'
+    r['readings'][0]['confirmed']=False
+    pending=reading_status(r,0,1)
+    assert pending['state']=='attention' and pending['label']=='待处理'
+    r['readings'][0].update(confirmed=True,value='200100',unit='mg')
+    assert reading_status(r,0,1)['state']=='confirmed'
+    r['readings'][0]['value']='200100.1'
+    exceeded=reading_status(r,0,1)
+    assert exceeded['state']=='attention' and exceeded['label']=='已确认 · 读数超限'
+    assert any('超出上限' in reason for reason in exceeded['reasons'])
+    r['readings'].pop(0)
+    assert reading_status(r,0,1)['label']=='缺少称量'
