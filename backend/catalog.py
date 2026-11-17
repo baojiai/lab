@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from backend.store import connect, audit
 from backend.reports import generate_report
 from backend.table_layout import TableLayout
+from backend.template_defaults import with_layout
 
 COLUMNS=['weighing','limits','value','grams','time','result']
 DEFAULT_DAILY='default-daily'
@@ -19,7 +20,7 @@ def ensure_default_template(con):
     if row:return dict(json.loads(row['body']),code=DEFAULT_DAILY)
     legacy=con.execute("SELECT body FROM settings WHERE key='template'").fetchone()
     old=json.loads(legacy['body']) if legacy else {}
-    body=dict(name='默认日常校验模板',title=old.get('title','电子天平日常校验记录表'),footer=old.get('footer','出现异常时应在备注栏准确记录，必要时及时报修。'),kind='daily',orientation='portrait',columns=COLUMNS.copy(),active=True,version=old.get('version',1),signature_label='签名：',column_titles={})
+    body=with_layout(dict(name='默认日常校验模板',title=old.get('title','电子天平日常校验记录表'),footer=old.get('footer','出现异常时应在备注栏准确记录，必要时及时报修。'),kind='daily',orientation='portrait',columns=COLUMNS.copy(),active=True,version=old.get('version',1),signature_label='签名：',column_titles={}))
     con.execute('INSERT INTO settings VALUES(?,?)',('template:'+DEFAULT_DAILY,json.dumps(body,ensure_ascii=False)))
     return dict(body,code=DEFAULT_DAILY)
 
@@ -150,7 +151,7 @@ def install_catalog(app,current,roles,fail):
                 if body.kind!='daily' or not body.active:fail('默认日常模板须为启用的单日校验模板')
             row=con.execute('SELECT body FROM settings WHERE key=?',('template:'+code,)).fetchone()
             old=json.loads(row['body']) if row else {}
-            out=dict(body.model_dump(),version=old.get('version',0)+1)
+            out=dict(with_layout(body.model_dump()),version=old.get('version',0)+1)
             con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template:'+code,json.dumps(out,ensure_ascii=False)))
             audit(con,u,'发布报告模板',code,{'before':old,'after':out})
         return dict(out,code=code)
@@ -164,8 +165,9 @@ def install_catalog(app,current,roles,fail):
         b=next((b for b in candidates if len(b.get('rules',[]))==3),None)
         if b is None:
             b=dict(code='TP001',unique='示例天平',department='示例科室',maximum='220',division='0.1',correction='内部校正',active=True,weight_group='FM001',rules=[dict(nominal=str(n),lower=str(n*.9995),upper=str(n*1.0005),repeats=3) for n in (200,50,10)])
-        sample=sample_record(b,body.model_dump())
-        path=generate_report(body.kind,[sample],[b],body.model_dump(),report_no='BG-预览')
+        template=with_layout(body.model_dump())
+        sample=sample_record(b,template)
+        path=generate_report(body.kind,[sample],[b],template,report_no='BG-预览')
         if format=='images':
             try:return {'pages':render_pages(path),'sample':sample}
             finally:path.unlink(missing_ok=True)

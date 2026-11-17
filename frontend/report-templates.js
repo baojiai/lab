@@ -1,5 +1,5 @@
 import {rememberTemplateChoice} from './report-template-choice.js';
-import {defaultLayout,mountGrid} from './table-grid.js';
+import {mountGrid} from './table-grid.js';
 const headings={weighing:'砝码 / 次数',limits:'限度 g',value:'测量示值',grams:'换算 g',time:'测量时间',result:'判定'};
 const kinds={daily:'单日校验报告',range:'日期范围统计',inventory:'天平清单'};
 export async function templateEditor(code,ui){
@@ -15,18 +15,19 @@ export async function templateEditor(code,ui){
  function design(){
   $('#template-column-options').innerHTML='';
   $('#template-design').innerHTML=`<div class="grid-document-properties"><label for="design-title">报告标题</label><input id="design-title" name="title" required maxlength="80" value="${esc(draft.title)}"><label for="design-footer">表尾备注</label><textarea id="design-footer" name="footer" maxlength="500">${esc(draft.footer||'')}</textarea><input type="hidden" name="signature_label" value="${esc(draft.signature_label||'签名：')}"></div><div id="free-table-editor"></div>`;
-  grid=mountGrid($('#free-table-editor'),draft.layout||defaultLayout(draft.kind,draft,sample?.balance),{esc,toast,changed:()=>{clearTimeout(timer);timer=setTimeout(preview,650)}});
+  const save=document.querySelector('[form=template-editor-form]');save.disabled=!draft.layout;if(!draft.layout){grid=null;$('#free-table-editor').innerHTML='<p role="status">正在读取表格版式…</p>';return}grid=mountGrid($('#free-table-editor'),draft.layout,{esc,toast,changed:()=>schedulePreview()});
  }
  async function preview(){
   clearTimeout(timer);draft=collect();const version=++sequence;controller?.abort();controller=new AbortController();$('#template-preview-status').textContent='正在生成实际报告…';
   try{const response=await fetch('/api/template-preview?format=images',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft),signal:controller.signal});if(!response.ok){const error=await response.json();throw Error(typeof error.detail==='string'?error.detail:'请检查模板名称、标题及表头是否填写完整')}
-   const result=await response.json();if(closed||version!==sequence||$('#content')!==content)return;const firstSample=!sample;sample=result.sample;if(firstSample){const active=document.activeElement,focus=active?.id;draft=collect();design();if(focus)document.getElementById(focus)?.focus()}
+   const result=await response.json();if(closed||version!==sequence||$('#content')!==content)return;sample=result.sample;if(!grid){draft={...collect(),layout:structuredClone(sample.template.layout)};design()}$('#template-preview-pages').removeAttribute('aria-busy');
    $('#template-preview-pages').innerHTML=result.pages.map((src,index)=>`<figure><img src="${src}" alt="实际报告预览第${index+1}页"><figcaption>第 ${index+1} 页</figcaption></figure>`).join('');$('#template-preview-status').textContent=`共 ${result.pages.length} 页`;
-  }catch(error){if(error.name==='AbortError'||closed||$('#content')!==content)return;$('#template-preview-status').textContent=error.message}
+  }catch(error){if(error.name==='AbortError'||closed||$('#content')!==content)return;$('#template-preview-status').textContent=error.message;$('#template-preview-pages').replaceChildren();$('#template-preview-pages').removeAttribute('aria-busy')}
  }
+ function schedulePreview(delay=650){clearTimeout(timer);sequence++;controller?.abort();$('#template-preview-pages').setAttribute('aria-busy','true');$('#template-preview-status').textContent='正在更新预览…';timer=setTimeout(preview,delay)}
  design();preview();
- $('#template-editor-form').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(preview,650)});
- $('#template-editor-form').addEventListener('change',event=>{if(event.target.matches('[name=kind],[data-template-column]')){draft=collect();draft.layout=null;grid=null;draft.columns=Object.keys(headings);design()}clearTimeout(timer);timer=setTimeout(preview,100)});
+ $('#template-editor-form').addEventListener('input',()=>schedulePreview());
+ $('#template-editor-form').addEventListener('change',event=>{if(event.target.matches('[name=kind],[data-template-column]')){draft=collect();draft.layout=null;grid=null;draft.columns=Object.keys(headings);design()}schedulePreview(100)});
  $('#refresh-template-preview').onclick=preview;$('#cancel-template-edit').onclick=leave;$('#close-template-editor').onclick=leave;
  $('#template-editor-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('#template-editor-error').textContent='';draft=collect();try{if(!existing&&templates.some(t=>t.code===draft.code))throw Error('模板编号已存在，请使用其他编号');await api('/templates/'+encodeURIComponent(draft.code),'PUT',draft);if(draft.active)rememberTemplateChoice(templateScope,draft.kind,draft.code);toast('模板已保存');leave()}catch(error){$('#template-editor-error').textContent=error.message}finally{button.disabled=false}};
 }

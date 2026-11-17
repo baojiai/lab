@@ -830,6 +830,8 @@ def test_unified_default_template_and_actual_image_preview():
         login(c,'QY001')
         default=next(t for t in c.get('/api/templates').json() if t['code']=='default-daily')
         body={**default,'title':'默认模板可修改','column_titles':{'value':'实际测量示值'},'signature_label':'签名：'}
+        body=copy.deepcopy(body)
+        next(cell for cell in body['layout']['cells'] if cell['text']=='测量示值')['text']='实际测量示值'
         result=c.put('/api/templates/default-daily',json=body)
         assert result.status_code==200 and result.json()['version']==default['version']+1
         assert c.get('/api/template').json()['title']=='默认模板可修改'
@@ -843,6 +845,29 @@ def test_unified_default_template_and_actual_image_preview():
         assert '实际测量示值' in text and '签名：' in text and 'JL-预览' in text
         assert len(PdfReader(io.BytesIO(pdf.content)).pages)==len(preview.json()['pages'])
         assert c.put('/api/templates/default-daily',json={**body,'kind':'range'}).status_code==400
+
+
+def test_legacy_current_template_is_migrated_once_and_matches_preview_and_export_layout():
+    from backend.store import init
+    from pypdf import PdfReader
+    legacy={'name':'旧格式模板','kind':'daily','title':'旧模板保留标题','version':8,'active':True,'columns':['weighing','value','time','result'],'column_titles':{'value':'客户自定表头'},'footer':'旧尾注保留','orientation':'portrait','signature_label':'签字：'}
+    with TestClient(app) as c:
+        login(c,'QY001');b=c.get('/api/balances').json()[0];r=make_record(b,'legacy-layout-record')
+        r.update(status='reviewed',template=copy.deepcopy(legacy),review={'name':'齐一','signature':None,'opinion':'通过','at':'2026-11-18T09:00'})
+        with connect() as con:
+            con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template:legacy-layout',json.dumps(legacy)))
+            save(con,r);raw=con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]
+        init();init()
+        current=next(t for t in c.get('/api/templates').json() if t['code']=='legacy-layout')
+        assert current['version']==9 and current['layout']['cols']==4
+        assert any(cell['text']=='客户自定表头' for cell in current['layout']['cells'])
+        preview=c.post('/api/template-preview?format=images',json=current).json()
+        assert preview['sample']['template']['layout']==current['layout']
+        exported=c.get('/api/reports',params={'kind':'daily','record_id':r['id'],'template_id':current['code'],'template_version':9,'render_preview':True})
+        assert exported.status_code==200,exported.text
+        text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(exported.content)).pages)
+        assert all(value in text for value in ['客户自定表头','旧模板保留标题','旧尾注保留','签字：'])
+        with connect() as con:assert con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]==raw
 
 
 def test_export_has_report_and_record_references():

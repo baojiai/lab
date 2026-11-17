@@ -89,7 +89,11 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
         elif special=='signature':
             def signature(item):
                 name=(item.get('review') or {}).get('signature')
-                return Image(str(DATA/'signatures'/name),width=min(95,sum(widths[col:col+cs])-12),height=36,kind='proportional') if name else para('签名预览示例' if item.get('id')=='PREVIEW-SAMPLE' else '—',ps)
+                width=min(95,sum(widths[col:col+cs])-12)
+                image=Image(str(DATA/'signatures'/name),width=width,height=36,kind='proportional') if name else para('签名预览示例' if item.get('id')=='PREVIEW-SAMPLE' else '—',ps)
+                slot=Table([[image]],colWidths=[width],rowHeights=[36],hAlign='LEFT')
+                slot.setStyle(TableStyle([('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),0),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0),('VALIGN',(0,0),(-1,-1),'MIDDLE')]))
+                return slot
             content=[part for item in rows for part in (para(item['review']['name'],ps),signature(item))] if kind=='range' and len(rows)>1 else signature(r)
         else:
             def resolve(match):

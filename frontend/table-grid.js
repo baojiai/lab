@@ -1,20 +1,6 @@
 export const fields={title:'报告标题',footer:'表尾备注',report_no:'报告编号',record_no:'记录编号',department:'科室',balance_code:'天平编号',balance_unique:'天平唯一号',maximum:'最大量程',division:'分度值',correction:'内部校正方式',calibration_time:'校验时间',upload_time:'上传时间',clean:'清洁状态',level:'水平状态',internal:'内部校正结果',weight_group:'砝码组编号',conclusion:'校验结论',notes:'校验备注',operator:'检验人员',reviewer:'复核人员',review_time:'复核时间',opinion:'复核意见',signature:'电子签名',sha256:'视频校验码',readings:'全部称量明细',records:'校验汇总表',balances:'天平清单'};
 const tokenName=key=>fields[key]||key.replace(/^reading_(\d+)_(\d+)_(.*)$/,(_,i,j,k)=>`砝码${+i+1} 第${j}次 ${ {nominal:'质量',lower:'下限',upper:'上限',value:'示值',grams:'换算值',time:'时间',result:'判定'}[k]||k}`);
 const cell=(row,col,text='',colspan=1,extra={})=>({row,col,text,colspan,rowspan:1,align:'left',bold:false,font_size:9,background:'#ffffff',...extra});
-export function defaultLayout(kind,template,balance){
- const cells=[];let row=0;const full=(text,extra={})=>cells.push(cell(row++,0,text,6,extra));
- full('{{title}}',{align:'center',bold:true,font_size:18});full('报告编号：{{report_no}}');
- if(kind==='daily'){
-  for(const [name,key] of [['记录编号','record_no'],['科室','department'],['天平编号','balance_code'],['天平唯一号','balance_unique'],['最大量程 g','maximum'],['分度值 mg','division'],['内部校正方式','correction'],['校验时间','calibration_time'],['砝码组编号','weight_group']]){cells.push(cell(row,0,name,2,{background:'#e9eff3'}),cell(row++,2,`{{${key}}}`,4))}
-  full('清洁：{{clean}}　水平：{{level}}　内部校正：{{internal}}');
-  ['砝码 / 次数','允许范围 g','测量示值','换算 g','测量时间','判定'].forEach((text,col)=>cells.push(cell(row,col,text,1,{background:'#e9eff3',bold:true})));row++;
-  const rules=balance?.rules||Array.from({length:3},()=>({repeats:3}));
-  rules.forEach((rule,i)=>{for(let j=1;j<=(rule.repeats||3);j++){const t=key=>`{{reading_${i}_${j}_${key}}}`;[t('nominal')+' g / '+j,t('lower')+' ~ '+t('upper'),t('value'),t('grams'),t('time'),t('result')].forEach((text,col)=>cells.push(cell(row,col,text)));row++}});
-  for(const [name,key] of [['校验结论','conclusion'],['备注','notes'],['检验人员','operator'],['复核意见','opinion'],['复核人员','reviewer']])full(`${name}：{{${key}}}`);
-  full(template.signature_label||'签名：');full('{{signature}}');
- }else{full(kind==='range'?'{{records}}':'{{balances}}');if(kind==='range'){full('复核人员：{{reviewer}}');full(template.signature_label||'签名：');full('{{signature}}')}}
- full('{{footer}}');return {rows:row,cols:6,widths:[95,120,90,75,120,65],heights:Array(row).fill(20),cells};
-}
 export function mountGrid(root,layout,{esc,changed,toast}){
  let grid=structuredClone(layout),active=0,anchor=0,undo=[],redo=[];const label=(r,c)=>String.fromCharCode(65+c)+(r+1);
  const remember=()=>{undo.push(structuredClone(grid));if(undo.length>80)undo.shift();redo=[]};

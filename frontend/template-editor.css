@@ -16,3 +16,4 @@
 @media(max-width:1050px){.template-workspace{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.grid-document-properties{grid-template-columns:1fr}.grid-document-properties label[for=design-footer]{grid-column:1;grid-row:3}.grid-document-properties #design-footer{grid-column:1;grid-row:4}}
 .template-paper .free-grid .grid-axis{background:#f0f3f5;color:#647482;text-align:center;font-size:10px;font-weight:400;padding:3px;user-select:none}.free-grid thead{position:sticky;top:0;z-index:1}.free-grid tbody>.grid-axis{position:sticky;left:0}
+#template-preview-pages[aria-busy=true] figure{opacity:.25}

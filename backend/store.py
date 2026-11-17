@@ -49,6 +49,8 @@ def init():
         ''')
         from backend.numbering import install_numbers
         install_numbers(con)
+        from backend.template_defaults import migrate_current_templates
+        migrate_current_templates(con,audit)
         if not con.execute('SELECT 1 FROM users').fetchone():
             password = os.getenv('BALANCE_INITIAL_PASSWORD') or secrets.token_urlsafe(12)
             for code, name, role in [('admin','管理员','admin'), ('JY001','李一','operator'), ('JY002','李二','operator'), ('QY001','齐一','reviewer')]:
