@@ -719,7 +719,15 @@ def review(ident:str,body:Review,u=Depends(current)):
 @app.get('/api/audit')
 def audit_list(u=Depends(current)):
     roles(u,'admin','reviewer')
-    with connect() as con: return [dict(x) for x in con.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
+    with connect() as con:
+        if u['role']=='reviewer':
+            actions=('复核确认并锁定','退回修改','导出记录报告','导出PDF')
+            return [dict(x) for x in con.execute(
+                "SELECT a.* FROM audit a WHERE a.action IN (?,?,?,?) AND EXISTS ("
+                "SELECT 1 FROM users u WHERE u.role='reviewer' AND u.code=COALESCE("
+                "(SELECT code FROM user_code_aliases WHERE old_code=a.actor),a.actor)) "
+                "ORDER BY a.id DESC LIMIT 500",actions)]
+        return [dict(x) for x in con.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
 
 def yolo_available():
     try:

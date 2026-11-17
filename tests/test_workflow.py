@@ -745,6 +745,24 @@ def test_record_date_filters_use_upload_time_and_preserve_capture_date():
         assert c.get('/api/records',params={'start':'1999-12-31','end':'1999-12-31','paginated':'true'}).json()['total']==0
 
 
+def test_reviewer_audit_only_contains_reviewer_review_and_export_work():
+    from backend.store import audit
+    with TestClient(app) as c:
+        with connect() as con:
+            for actor,action in [('QY001','复核确认并锁定'),('QY001','退回修改'),('QY001','导出PDF'),('QY001','导出记录报告'),('QY001','登录'),('JY001','上传校验视频'),('JY001','提交复核'),('JY001','导出PDF'),('admin','导出PDF'),('system','语音转写完成')]:
+                audit(con,{'code':actor},action,'reviewer-audit-filter',{})
+            # System activity must not crowd the relevant older rows out of the limit.
+            for _ in range(501):audit(con,None,'分析完成','reviewer-audit-noise',{})
+        login(c,'QY001');rows=c.get('/api/audit').json()
+        filtered=[row for row in rows if row['target']=='reviewer-audit-filter']
+        assert {row['action'] for row in filtered}=={'复核确认并锁定','退回修改','导出PDF','导出记录报告'}
+        assert all(row['actor']=='QY001' for row in filtered)
+        assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告'} for row in rows)
+        assert len(rows)<=500
+        login(c,'admin');assert any(row['action']=='分析完成' for row in c.get('/api/audit').json())
+        login(c,'JY001');assert c.get('/api/audit').status_code==403
+
+
 def test_device_preview_recognizes_registered_cards_and_enforces_permissions(monkeypatch):
     import backend.main as main
     import cv2,numpy as np
