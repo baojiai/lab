@@ -92,8 +92,14 @@ def record(con, ident, user):
 def editable(r,u):
     roles(u,'operator')
     if canonical_code(r['operator'])!=u['code']: fail('只能修改本人上传的记录',403)
-    if r['status'] not in ('confirming','returned','failed'): fail('当前记录不可修改，请先由复核人员退回',409)
+    if r['status']=='reviewed':fail('记录已复核确认，不能修改',409)
+    if r['status'] not in ('confirming','returned','failed','pending'): fail('当前记录正在处理中，暂不可修改',409)
     if r.get('stability_review',{}).get('status')=='running':fail('正在复查稳定取点，请等待完成后修改',409)
+
+
+def record_review_token(record):
+    content=json.dumps(record,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 class Login(BaseModel):
     code: str
@@ -404,6 +410,7 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
 def detail(ident:str,u=Depends(current)):
     with connect() as con:
         r=record(con,ident,u)
+        r['review_token']=record_review_token(r)
         from backend.record_time import time_fields
         r.update(time_fields(r))
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
@@ -703,6 +710,7 @@ class Review(BaseModel):
     action:Literal['return','confirm']
     conclusion:Literal['校验有效','天平异常','过程无效']
     opinion:str=Field(min_length=3,max_length=1000)
+    review_token:str|None=Field(default=None,pattern=r'^[0-9a-f]{64}$')
 
 @app.post('/api/records/{ident}/review')
 def review(ident:str,body:Review,u=Depends(current)):
@@ -711,6 +719,10 @@ def review(ident:str,body:Review,u=Depends(current)):
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
         if r['status']!='pending': fail('仅待复核记录可执行此操作',409)
         if canonical_code(r['operator'])==u['code']: fail('不能复核本人记录',403)
+        if any(r.get(key,{}).get('status')=='running' for key in ('speech','identity_ocr','stability_review')):
+            fail('记录正在处理，请等待完成后刷新复核',409)
+        if not body.review_token or not secrets.compare_digest(body.review_token,record_review_token(r)):
+            fail('记录内容已更新或页面版本过旧，请刷新并核对最新内容后再复核',409)
         if body.action=='return': r['status']='returned'
         else:
             calculated=assess(r)

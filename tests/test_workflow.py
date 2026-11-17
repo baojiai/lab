@@ -109,16 +109,16 @@ def test_workflow_permissions_lock_and_reports():
         invalid={'rule_index':0,'repeat':1,'candidate_id':'nonexistent','value':'200','unit':'g','evidence_confirmed':True,'reason':'测试无证据修改'}
         assert c.put('/api/records/test1/reading',json=invalid).status_code==400
         assert c.post('/api/records/test1/submit').status_code==200
-        assert c.put('/api/records/test1/notes',json={'notes':'篡改','clean':True,'level':True,'internal':'是'}).status_code==409
+        assert c.put('/api/records/test1/notes',json={'notes':'提交后补充备注','clean':True,'level':True,'internal':'是'}).status_code==200
         assert c.post('/api/records/test1/review',json={'action':'confirm','opinion':'已核对证据','conclusion':'校验有效'}).status_code==403
         login(c,'QY001')
-        assert c.post('/api/records/test1/review',json={'action':'return','opinion':'请核对第二次示值','conclusion':'校验有效'}).status_code==200
+        assert c.post('/api/records/test1/review',json={'action':'return','opinion':'请核对第二次示值','conclusion':'校验有效','review_token':c.get('/api/records/test1').json()['review_token']}).status_code==200
         login(c,'JY001'); assert c.post('/api/records/test1/submit').status_code==200
         login(c,'admin')
         image=Image.new('RGB',(200,60),'white');buf=io.BytesIO();image.save(buf,format='PNG')
         assert c.post('/api/users/QY001/signature',files={'file':('signature.png',buf.getvalue(),'image/png')}).status_code==200
         login(c,'QY001')
-        review={'action':'confirm','opinion':'已核对九次称量和视频证据','conclusion':'天平异常'}
+        review={'action':'confirm','opinion':'已核对九次称量和视频证据','conclusion':'天平异常','review_token':c.get('/api/records/test1').json()['review_token']}
         assert c.post('/api/records/test1/review',json=review).status_code==400
         review['conclusion']='校验有效'
         assert c.post('/api/records/test1/review',json=review).status_code==200
@@ -142,6 +142,33 @@ def test_workflow_permissions_lock_and_reports():
         assert c.get('/api/report-files/'+exported).status_code==200
         login(c,'JY002')
         assert c.get('/api/report-files/'+exported).status_code==403
+
+def test_pending_owner_edits_and_stale_review_protection():
+    with TestClient(app) as c:
+        login(c,'JY001');balance=c.get('/api/balances').json()[0]
+        r=make_record(balance,'pending-edits')
+        with connect() as con:save(con,r)
+        assert c.post('/api/records/pending-edits/submit').status_code==200
+        stale=c.get('/api/records/pending-edits').json()['review_token']
+        notes={'notes':'提交后直接补充备注','clean':True,'level':True,'internal':'是'}
+        result=c.put('/api/records/pending-edits/notes',json=notes)
+        assert result.status_code==200 and result.json()['status']=='pending'
+        assert result.json()['notes']==notes['notes']
+        assert c.put('/api/records/pending-edits/date',json={'captured_at':'2026-10-30T09:30','reason':'提交后核对口述时间'}).status_code==200
+        login(c,'JY002');assert c.put('/api/records/pending-edits/notes',json=notes).status_code==403
+        login(c,'QY001');assert c.put('/api/records/pending-edits/notes',json=notes).status_code==403
+        body={'action':'confirm','conclusion':'校验有效','opinion':'检查最新备注与时间','review_token':stale}
+        assert c.post('/api/records/pending-edits/review',json=body).status_code==409
+        body.pop('review_token');assert c.post('/api/records/pending-edits/review',json=body).status_code==409
+        latest=c.get('/api/records/pending-edits').json()
+        assert latest['notes']==notes['notes'] and latest['captured_at']=='2026-10-30T09:30'
+        body['review_token']=latest['review_token']
+        login(c,'admin');image=Image.new('RGB',(200,60),'white');buf=io.BytesIO();image.save(buf,format='PNG')
+        assert c.post('/api/users/QY001/signature',files={'file':('signature.png',buf.getvalue(),'image/png')}).status_code==200
+        login(c,'QY001');assert c.post('/api/records/pending-edits/review',json=body).status_code==200
+        login(c,'JY001');assert c.put('/api/records/pending-edits/notes',json=notes).status_code==409
+        assert c.put('/api/records/pending-edits/date',json={'captured_at':'2026-10-30','reason':'复核后修改日期'}).status_code==409
+
 
 def test_identity_and_evidence_guards():
     with TestClient(app) as c:
@@ -247,6 +274,10 @@ def test_date_confirmation_and_speech_api(monkeypatch):
         login(c,'JY002')
         assert c.put('/api/records/speech-date/date',json=body).status_code==403
         login(c,'JY001');assert c.post('/api/records/speech-date/submit').status_code==200
+        assert c.put('/api/records/speech-date/date',json=body).status_code==200
+        assert c.get('/api/records/speech-date').json()['status']=='pending'
+        with connect() as con:
+            locked=json.loads(con.execute("SELECT body FROM records WHERE id='speech-date'").fetchone()[0]);locked['status']='reviewed';save(con,locked)
         assert c.put('/api/records/speech-date/date',json=body).status_code==409
 
 def test_real_sample_roi_contains_all_digits_and_unit():
@@ -526,7 +557,8 @@ def test_auto_verify_api_submit_and_locked_history():
         assert res.status_code==200 and res.json()['automatic_verification']['accepted']==9
         assert c.get('/api/records/auto-api').json()['assessment_issues']==[]
         assert c.post('/api/records/auto-api/submit').json()['conclusion']=='校验有效'
-        assert c.post('/api/records/auto-api/auto-verify').status_code==409
+        assert c.post('/api/records/auto-api/auto-verify').status_code==200
+        assert c.get('/api/records/auto-api').json()['status']=='pending'
         locked=automatic_record(b,'auto-locked');locked['status']='reviewed'
         with connect() as con:save(con,locked)
         assert c.post('/api/records/auto-locked/auto-verify').status_code==409
