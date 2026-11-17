@@ -17,14 +17,23 @@ def extract_calls(segments):
     return calls
 
 def associate_calls(record):
+    if record.get('status')=='reviewed':return
     calls=record.get('speech',{}).get('weighing_calls',[])
-    for row in record.get('readings',[]):
-        nearby=[(index,call) for index,call in enumerate(calls) if -1<=row['timestamp']-call['timestamp']<=60]
+    rows=record.get('readings',[])
+    def distance(row,call):
+        delta=row['timestamp']-call['timestamp']
+        # A spoken call can finish shortly after the stable OCR frame.
+        return abs(delta) if -5<=delta<=60 else float('inf')
+    for row in rows:
+        if row.get('speech_reviewed'):continue
+        row.pop('speech_evidence',None)
+        nearby=sorted(((distance(row,call),index,call) for index,call in enumerate(calls) if distance(row,call)!=float('inf')),key=lambda x:x[0])
         if not nearby:continue
-        index,call=nearby[-1]
-        # Another explicit call starts a new weighing; do not reuse the older call.
-        next_time=calls[index+1]['timestamp'] if index+1<len(calls) else float('inf')
-        if row['timestamp']>=next_time:continue
+        gap,index,call=nearby[0]
+        if len(nearby)>1 and abs(nearby[1][0]-gap)<.25:continue
+        # Missing speech for a later weighing must not reuse an earlier call.
+        owners=[other for other in rows if distance(other,call)<=gap+.25]
+        if len(owners)!=1 or owners[0] is not row:continue
         expected=record['balance']['rules'][row['rule_index']]['nominal']
         conflict=call['repeat']!=row['repeat'] or (call['mass_g'] is not None and grams(call['mass_g'],'g')!=grams(expected,'g'))
         row['speech_evidence']=dict(call,status='conflict' if conflict else 'matched')

@@ -6,6 +6,8 @@ from backend.domain import grams, stability_mode, stable_indicator_status, expec
 POLICY='stable_ocr_v1'
 
 def auto_accept_readings(record):
+    from backend.speech_calls import associate_calls
+    associate_calls(record)
     rows=record.get('readings',[])
     candidates=record.get('candidates',[])
     counts=Counter(x['rule_index'] for x in rows)

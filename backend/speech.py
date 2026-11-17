@@ -136,6 +136,8 @@ def transcribe_record(ident):
             r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,weighing_calls=extract_calls(rows),completed_at=now())
             r['speech']['date_match']=match_spoken_date(r.get('captured_at'),candidates)
             associate_calls(r)
+            from backend.acceptance import auto_accept_readings
+            auto_accept_readings(r)
             adopted=None
             if not r.get('captured_at') and len(candidates)==1:
                 candidate=candidates[0]
