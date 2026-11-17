@@ -8,6 +8,7 @@ from fastapi import Depends, BackgroundTasks
 from fastapi.responses import FileResponse
 from backend.store import connect, audit
 from backend.reports import generate_report
+from backend.table_layout import TableLayout
 
 COLUMNS=['weighing','limits','value','grams','time','result']
 DEFAULT_DAILY='default-daily'
@@ -32,6 +33,7 @@ class ReportTemplate(BaseModel):
     active:bool=True
     signature_label:str=Field(default='签名：',min_length=1,max_length=40)
     column_titles:dict[str,str]=Field(default_factory=dict)
+    layout:TableLayout|None=None
 
     @field_validator('column_titles')
     @classmethod

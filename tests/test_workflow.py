@@ -705,6 +705,85 @@ def test_record_numbers_are_stable_after_save_and_migration():
         assert len({x['record_no'] for x in listing})==len(listing)
 
 
+def free_layout():
+    return {'rows':4,'cols':3,'widths':[80,120,140],'heights':[30,20,25,35],'cells':[
+        {'row':0,'col':0,'colspan':3,'text':'{{title}}','bold':True,'align':'center','font_size':18},
+        {'row':1,'col':0,'text':'自定义仪器名称'},
+        {'row':1,'col':1,'colspan':2,'text':'{{balance_code}} / {{record_no}}'},
+        {'row':2,'col':0,'rowspan':2,'text':'合并两行'},
+        {'row':2,'col':1,'colspan':2,'text':'{{reading_0_1_value}} / {{calibration_time}}'},
+        {'row':3,'col':1,'text':'签名：'},
+        {'row':3,'col':2,'text':'{{signature}}'}]}
+
+
+def test_free_table_layout_roundtrip_render_and_invalid_spans():
+    from pypdf import PdfReader
+    from backend.catalog import ReportTemplate
+    with TestClient(app) as c:
+        login(c,'QY001')
+        body={'name':'自由表格','title':'自由表格校验报告','kind':'daily','layout':free_layout()}
+        saved=c.put('/api/templates/free-grid',json=body)
+        assert saved.status_code==200,saved.text
+        assert saved.json()['layout']['cells'][0]['bold'] is True
+        assert next(t for t in c.get('/api/templates').json() if t['code']=='free-grid')['layout']==saved.json()['layout']
+        result=c.post('/api/template-preview',json=body)
+        assert result.status_code==200,result.text
+        text=''.join(p.extract_text() for p in PdfReader(io.BytesIO(result.content)).pages)
+        assert all(value in text for value in ['自由表格校验报告','自定义仪器名称','合并两行','200 g','签名：'])
+        assert '{{' not in text
+        assert c.post('/api/template-preview?format=images',json=body).json()['pages']
+        for mutate in [lambda l:l['cells'].append(dict(l['cells'][0])),lambda l:l['cells'].pop(),lambda l:l['cells'][0].update(colspan=4),lambda l:l['cells'][1].update(text='{{not_a_field}}')]:
+            invalid=copy.deepcopy(body);mutate(invalid['layout'])
+            assert c.put('/api/templates/invalid-grid',json=invalid).status_code==422
+        login(c,'JY001')
+        assert c.put('/api/templates/free-grid',json=body).status_code==403
+        assert c.post('/api/template-preview',json=body).status_code==403
+
+
+def test_free_table_uses_actual_record_data_without_changing_snapshot():
+    from pypdf import PdfReader
+    from backend.catalog import ReportTemplate
+    with TestClient(app) as c:
+        login(c,'QY001');b=c.get('/api/balances').json()[0];r=make_record(b,'grid-export')
+        r.update(status='reviewed',template=ReportTemplate(name='冻结模板',title='历史自由表格',layout=free_layout()).model_dump(),review={'name':'齐一','signature':None,'opinion':'通过','at':'2026-11-17T10:00'})
+        r['readings'][0].update(value='200.0012',unit='g')
+        with connect() as con:save(con,r)
+        response=c.get('/api/reports',params={'kind':'daily','record_id':r['id']})
+        assert response.status_code==200,response.text
+        text=''.join(p.extract_text() for p in PdfReader(io.BytesIO(response.content)).pages)
+        assert '历史自由表格' in text and '200.0012 g' in text and '签名：' in text
+        with connect() as con:assert json.loads(con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0])['template']==r['template']
+
+
+def test_free_table_paginates_merged_rows_and_long_text():
+    from pypdf import PdfReader
+    layout={'rows':50,'cols':3,'widths':[80,120,140],'heights':[25]*50,'cells':[{'row':0,'col':0,'rowspan':50,'text':'跨页合并单元格'}]+[{'row':row,'col':col,'text':f'第{row+1}行数据'} for row in range(50) for col in (1,2)]}
+    with TestClient(app) as c:
+        login(c,'QY001')
+        result=c.post('/api/template-preview',json={'name':'跨页合并','title':'跨页合并','layout':layout})
+        assert result.status_code==200,result.text
+        pdf=PdfReader(io.BytesIO(result.content))
+        assert len(pdf.pages)>=2
+        assert '第50行数据' in ''.join(page.extract_text() for page in pdf.pages)
+        layout['cells'][0]['text']='长内容跨页测试。'*180+'最终内容保留'
+        result=c.post('/api/template-preview',json={'name':'长内容合并','title':'长内容合并','layout':layout})
+        assert result.status_code==200,result.text
+        assert '最终内容保留' in ''.join(page.extract_text() for page in PdfReader(io.BytesIO(result.content)).pages)
+
+
+def test_free_table_dynamic_sections_for_all_report_types_and_orientations():
+    from pypdf import PdfReader
+    with TestClient(app) as c:
+        login(c,'QY001')
+        for kind,field in [('daily','readings'),('range','records'),('inventory','balances')]:
+            for orientation in ('portrait','landscape'):
+                body={'name':'动态表格','title':'动态区块报告','kind':kind,'orientation':orientation,'layout':{'rows':3,'cols':1,'widths':[100],'heights':[30,20,20],'cells':[{'row':0,'col':0,'text':'{{title}}'},{'row':1,'col':0,'text':'{{'+field+'}}'},{'row':2,'col':0,'text':'{{footer}}'}]}}
+                result=c.post('/api/template-preview',json=body)
+                assert result.status_code==200,result.text
+                text=''.join(p.extract_text() for p in PdfReader(io.BytesIO(result.content)).pages)
+                assert '动态区块报告' in text and '{{' not in text
+
+
 def test_unified_default_template_and_actual_image_preview():
     import base64
     from pypdf import PdfReader
