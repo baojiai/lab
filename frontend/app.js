@@ -1,6 +1,6 @@
 import {arrangeUploadLayout} from './upload-layout.js';
 import {recordPreview} from './record-preview.js';
-import {workbench,bindWorkbench} from './workstation.js';
+import {workbench,bindWorkbench} from './reference-workbench.js';
 import {openBalanceBasics,assignPlan,renderPlans,hasPlan} from './balance-editor.js';
 import {suggestDevice} from './device-preview.js';
 import {renderCatalog} from './catalog.js';
