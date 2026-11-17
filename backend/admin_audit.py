@@ -8,6 +8,7 @@ def process_logs(con):
         "COALESCE((SELECT code FROM user_code_aliases WHERE old_code=a.actor),a.actor) "
         "WHERE a.action IN ('提交复核','复核确认并锁定','退回修改') ORDER BY a.id DESC LIMIT 500")
     result=[]
+    from backend.numbering import record_number
     for row in rows:
         item=dict(row)
         try:detail=json.loads(item['detail'] or '{}')
@@ -20,6 +21,8 @@ def process_logs(con):
         elif conclusion=='校验有效':message='完成复核，复核通过'
         elif conclusion in ('天平异常','过程无效'):message='完成复核，结论：'+conclusion
         else:message='完成复核'
+        number=record_number(con,item['target'])
         result.append({key:item[key] for key in ('id','at','actor','actor_name','action','target')}|
-                      {'actor_role':actor_role,'conclusion':conclusion,'summary':f'{actor_role}{name}（{item["actor"]}）{message}'})
+                      {'actor_role':actor_role,'conclusion':conclusion,'record_no':number,'record_links':[{'id':item['target'],'number':number}],
+                       'summary':f'{actor_role}{name} {item["actor"]} {message}，记录 {number}'})
     return result

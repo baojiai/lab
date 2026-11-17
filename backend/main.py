@@ -25,7 +25,7 @@ from backend.speech import available as speech_available, transcribe_record, sub
 from backend.identity import scan_record_cards
 from backend.acceptance import auto_accept_readings
 from backend.calibration import Rule, CalibrationPlan, validate_rules, configured, plans, load_plan, freeze_plan, attach_plan, require_configured
-from backend.catalog import install_catalog, template_by_id, ensure_active_group, groups
+from backend.catalog import install_catalog, template_by_id, ensure_active_group, groups, ensure_default_template, DEFAULT_DAILY
 
 @asynccontextmanager
 async def lifespan(app):
@@ -399,9 +399,10 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
     expression="json_remove(body,'$.speech','$.ocr_diagnostics','$.candidates','$.cards','$.analysis_history','$.stability_history','$.identity_ocr_history')" if summary or paginated else 'body'
     with connect() as con:
         con.create_function('video_time',3,sqlite_calibration_time,deterministic=True)
+        from backend.numbering import record_number
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
-        query=f'SELECT {expression} AS body,{video_time} AS calibration_time FROM records'+where+' ORDER BY rowid DESC'
-        rows=[json.loads(x['body'])|{'calibration_time':x['calibration_time']} for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
+        query=f'SELECT {expression} AS body,{video_time} AS calibration_time,(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'+where+' ORDER BY rowid DESC'
+        rows=[json.loads(x['body'])|{'calibration_time':x['calibration_time'],'record_no':f'JL-{x["number"]:06d}' if x['number'] is not None else record_number(con,json.loads(x['body'])['id'])} for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
         aliases=dict(con.execute('SELECT old_code,code FROM user_code_aliases').fetchall())
         for r in rows:r['operator_current_code']=aliases.get(r['operator'],r['operator'])
     return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
@@ -411,6 +412,8 @@ def detail(ident:str,u=Depends(current)):
     with connect() as con:
         r=record(con,ident,u)
         r['review_token']=record_review_token(r)
+        from backend.numbering import record_number
+        r['record_no']=record_number(con,ident)
         from backend.record_time import time_fields
         r.update(time_fields(r))
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
@@ -451,8 +454,7 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
         path.unlink(missing_ok=True)
         raise
     with connect() as con:
-        template_row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
-        template=template_by_id(con,template_id,'daily',fail) if template_id else (json.loads(template_row['body']) if template_row else DEFAULT_TEMPLATE.copy())
+        template=template_by_id(con,template_id,'daily',fail) if template_id else ensure_default_template(con)
     r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],balance=b,weight_group_snapshot=group,template=template,status='confirming',stage='视频已保存，请框选显示区域后开始分析',progress=0,roi=None,identity_status='unknown',balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
     jobs=[]
     if auto_analyze:
@@ -738,12 +740,13 @@ def audit_list(u=Depends(current)):
     roles(u,'admin','reviewer')
     with connect() as con:
         if u['role']=='reviewer':
-            actions=('复核确认并锁定','退回修改','导出记录报告','导出PDF')
-            return [dict(x) for x in con.execute(
-                "SELECT a.* FROM audit a WHERE a.action IN (?,?,?,?) AND EXISTS ("
+            from backend.numbering import log_references
+            actions=('复核确认并锁定','退回修改','导出PDF')
+            return log_references(con,[dict(x) for x in con.execute(
+                "SELECT a.* FROM audit a WHERE a.action IN (?,?,?) AND EXISTS ("
                 "SELECT 1 FROM users u WHERE u.role='reviewer' AND u.code=COALESCE("
                 "(SELECT code FROM user_code_aliases WHERE old_code=a.actor),a.actor)) "
-                "ORDER BY a.id DESC LIMIT 500",actions)]
+                "ORDER BY a.id DESC LIMIT 500",actions)])
         from backend.admin_audit import process_logs
         return process_logs(con)
 
@@ -818,18 +821,17 @@ class TemplateInput(BaseModel):
 def template_read(u=Depends(current)):
     roles(u,'admin','reviewer')
     with connect() as con:
-        row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
-    return json.loads(row['body']) if row else DEFAULT_TEMPLATE
+        return ensure_default_template(con)
 
 @app.put('/api/template')
 def template_save(body:TemplateInput,u=Depends(current)):
     roles(u,'admin','reviewer')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
-        row=con.execute('SELECT body FROM settings WHERE key="template"').fetchone()
-        version=json.loads(row['body'])['version']+1 if row else 2
-        out={**body.model_dump(),'version':version}
-        con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template',json.dumps(out,ensure_ascii=False)))
+        old=ensure_default_template(con)
+        out={**old,**body.model_dump(),'version':old['version']+1}
+        con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template:'+DEFAULT_DAILY,json.dumps(out,ensure_ascii=False)))
+        version=out['version']
         audit(con,u,'发布报告模板',str(version),out)
     return out
 
@@ -839,20 +841,27 @@ from backend.reports import generate_report
 def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,render_preview:bool=False,template_id:str='',u=Depends(current)):
     roles(u,'reviewer','admin')
     with connect() as con:
+        from backend.numbering import record_number
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
         rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
         if record_id: rows=[r for r in rows if r['id']==record_id]
+        for r in rows:r['record_no']=record_number(con,r['id'])
         bs=[json.loads(x['body']) for x in con.execute('SELECT body FROM balances')]
         if balance: bs=[b for b in bs if b['code']==balance]
         if kind!='inventory' and not rows: fail('所选范围内没有已复核记录')
         template=template_by_id(con,template_id,kind,fail) if template_id else None
         if kind=='daily' and template_id:fail('单日记录使用创建时的模板快照，不能改写历史报告格式')
-        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'items':[{'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
-        path=generate_report(kind,rows[:1] if render_preview and kind=='daily' else rows,bs,template)
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
+        export_id=None
+        if not render_preview:
+            audit(con,u,'导出PDF',kind,{'kind':kind,'file':'','records':[r['id'] for r in rows]})
+            export_id=con.execute('SELECT last_insert_rowid()').fetchone()[0]
+        report_no=f'BG-{export_id:06d}' if export_id else 'BG-预览'
+        path=generate_report(kind,rows[:1] if render_preview and kind=='daily' else rows,bs,template,report_no=report_no)
         if render_preview:return FileResponse(path,media_type='application/pdf',filename=path.name,content_disposition_type='inline')
         for r in rows:audit(con,u,'导出记录报告',r['id'],{'kind':kind,'file':path.name})
-        audit(con,u,'导出PDF',kind,{'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows]})
-    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=path.name)
+        con.execute('UPDATE audit SET detail=? WHERE id=?',(json.dumps({'kind':kind,'report_no':report_no,'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows]},ensure_ascii=False),export_id))
+    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=report_no+path.suffix)
 
 install_catalog(app,current,roles,fail)
 
@@ -860,6 +869,8 @@ install_catalog(app,current,roles,fail)
 def saved_report(filename:str,u=Depends(current)):
     if not re.fullmatch(r'(daily|range|inventory)-[a-f0-9]{12}\.(pdf|zip)',filename):fail('报告不存在',404)
     with connect() as con:
+        from backend.numbering import report_number
+        number=report_number(con,filename)
         export=next((d for x in con.execute("SELECT detail FROM audit WHERE action='导出PDF'") if (d:=json.loads(x['detail'])).get('file')==filename),None)
         found=export is not None
         if u['role']=='operator':
@@ -867,6 +878,6 @@ def saved_report(filename:str,u=Depends(current)):
             for ident in export['records']:record(con,ident,u)
     path=DATA/'reports'/filename
     if not found or not path.is_file():fail('报告不存在',404)
-    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=filename)
+    return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=(number+path.suffix) if number else filename)
 
 app.mount('/',StaticFiles(directory=ROOT/'frontend',html=True),name='frontend')

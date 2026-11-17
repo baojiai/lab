@@ -688,6 +688,64 @@ def test_catalog_templates_preview_and_historical_snapshots():
         assert c.post('/api/records',data=fields,files={'file':('catalog.mp4',content,'video/mp4')}).status_code==400
 
 
+def test_record_numbers_are_stable_after_save_and_migration():
+    from backend.numbering import install_numbers
+    with TestClient(app) as c:
+        login(c,'JY001');b=c.get('/api/balances').json()[0];r=make_record(b,'stable-number')
+        with connect() as con:save(con,r);install_numbers(con)
+        first=c.get('/api/records/stable-number').json()['record_no']
+        assert first.startswith('JL-')
+        assert c.put('/api/records/stable-number/notes',json={'notes':'修改后编号不变','clean':True,'level':True,'internal':'是'}).status_code==200
+        with connect() as con:
+            before=con.execute('SELECT MAX(sequence) FROM record_numbers').fetchone()[0];install_numbers(con)
+            assert con.execute('SELECT MAX(sequence) FROM record_numbers').fetchone()[0]==before
+        assert c.get('/api/records/stable-number').json()['record_no']==first
+        listing=c.get('/api/records?paginated=true&limit=200').json()['items']
+        assert next(x for x in listing if x['id']=='stable-number')['record_no']==first
+        assert len({x['record_no'] for x in listing})==len(listing)
+
+
+def test_unified_default_template_and_actual_image_preview():
+    import base64
+    from pypdf import PdfReader
+    with TestClient(app) as c:
+        login(c,'QY001')
+        default=next(t for t in c.get('/api/templates').json() if t['code']=='default-daily')
+        body={**default,'title':'默认模板可修改','column_titles':{'value':'实际测量示值'},'signature_label':'签名：'}
+        result=c.put('/api/templates/default-daily',json=body)
+        assert result.status_code==200 and result.json()['version']==default['version']+1
+        assert c.get('/api/template').json()['title']=='默认模板可修改'
+        preview=c.post('/api/template-preview?format=images',json=body)
+        assert preview.status_code==200,preview.text
+        assert preview.json()['pages']
+        image=Image.open(io.BytesIO(base64.b64decode(preview.json()['pages'][0].split(',',1)[1])))
+        assert image.width>600 and image.height>600
+        pdf=c.post('/api/template-preview',json=body)
+        text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.content)).pages)
+        assert '实际测量示值' in text and '签名：' in text and 'JL-预览' in text
+        assert len(PdfReader(io.BytesIO(pdf.content)).pages)==len(preview.json()['pages'])
+        assert c.put('/api/templates/default-daily',json={**body,'kind':'range'}).status_code==400
+
+
+def test_export_has_report_and_record_references():
+    from pypdf import PdfReader
+    with TestClient(app) as c:
+        login(c,'QY001');b=c.get('/api/balances').json()[0];r=make_record(b,'numbered-export')
+        r.update(status='reviewed',review={'name':'齐一','signature':None,'opinion':'复核通过','at':'2026-11-17T10:00:00'})
+        with connect() as con:save(con,r)
+        number=c.get('/api/records/numbered-export').json()['record_no']
+        response=c.get('/api/reports',params={'kind':'daily','record_id':r['id']})
+        assert response.status_code==200,response.text
+        assert 'BG-' in response.headers['content-disposition']
+        text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
+        assert number in text and '报告编号：BG-' in text and '签名：' in text
+        logs=c.get('/api/audit').json()
+        exported=next(x for x in logs if x['action']=='导出PDF' and any(link['id']==r['id'] for link in x['record_links']))
+        assert exported['report_no'].startswith('BG-') and exported['report_kind']=='单日校验报告'
+        assert exported['record_links']==[{'id':r['id'],'number':number}]
+        assert c.get('/api/report-files/'+exported['report_file']).status_code==200
+
+
 def test_spoken_weighing_calls_correlate_and_block_conflicts():
     from backend.speech_calls import extract_calls,associate_calls
     calls=extract_calls([{'start':1,'end':3,'text':'两百克，第一次称量'},{'start':12,'end':14,'text':'第二次称量'},{'start':80,'end':83,'text':'五十克，第一次称量'}])
@@ -794,7 +852,7 @@ def test_reviewer_audit_only_contains_reviewer_review_and_export_work():
             for _ in range(501):audit(con,None,'分析完成','reviewer-audit-noise',{})
         login(c,'QY001');rows=c.get('/api/audit').json()
         filtered=[row for row in rows if row['target']=='reviewer-audit-filter']
-        assert {row['action'] for row in filtered}=={'复核确认并锁定','退回修改','导出PDF','导出记录报告'}
+        assert {row['action'] for row in filtered}=={'复核确认并锁定','退回修改','导出PDF'}
         assert all(row['actor']=='QY001' for row in filtered)
         assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告'} for row in rows)
         assert len(rows)<=500
@@ -816,7 +874,7 @@ def test_admin_audit_exposes_only_process_milestones_and_truthful_results():
         assert len(milestones)==5
         assert all('detail' not in row for row in rows)
         assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改'} for row in rows)
-        assert any('检验人员李一（JY001）提交复核'==row['summary'] for row in milestones)
+        assert any('检验人员李一 JY001 提交复核' in row['summary'] and row['record_no'].startswith('JL-') for row in milestones)
         assert any('复核通过' in row['summary'] for row in milestones if row['conclusion']=='校验有效')
         assert all('复核通过' not in row['summary'] for row in milestones if row['conclusion'] in ('天平异常','过程无效'))
         with connect() as con:assert con.execute("SELECT COUNT(*) FROM audit WHERE target='admin-workflow-noise'").fetchone()[0]==501

@@ -47,6 +47,8 @@ def init():
         CREATE INDEX IF NOT EXISTS records_status ON records(json_extract(body,'$.status'));
         CREATE INDEX IF NOT EXISTS records_date ON records(substr(json_extract(body,'$.captured_at'),1,10));
         ''')
+        from backend.numbering import install_numbers
+        install_numbers(con)
         if not con.execute('SELECT 1 FROM users').fetchone():
             password = os.getenv('BALANCE_INITIAL_PASSWORD') or secrets.token_urlsafe(12)
             for code, name, role in [('admin','管理员','admin'), ('JY001','李一','operator'), ('JY002','李二','operator'), ('QY001','齐一','reviewer')]:
@@ -91,6 +93,7 @@ def init():
                 save(con,r)
 
 def save(con, record):
+    con.execute('INSERT INTO record_numbers(record_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM record_numbers WHERE record_id=?)',(record['id'],record['id']))
     record['conclusion'] = __import__('backend.domain',fromlist=['assess']).assess(record)
     con.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(record['id'],json.dumps(record,ensure_ascii=False)))
 

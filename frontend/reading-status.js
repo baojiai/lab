@@ -1,4 +1,4 @@
-export const readingLegend='<div class="reading-legend"><span class="reading-key confirmed">✓ 绿色：已确认且在允许范围内</span><span class="reading-key attention">! 红色：待处理、缺失或超限（见具体原因）</span></div>';
+export const readingLegend='<div class="reading-legend"><span class="reading-key confirmed">✓ 绿色：已确认且在允许范围内</span><span class="reading-key attention">! 红色：待处理、缺失或超限</span></div>';
 
 export function readingCard(record,index,repeat,esc){
  const row=record.readings.find(x=>x.rule_index===index&&x.repeat===repeat);

@@ -6,7 +6,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, PageBreak, KeepTogether
 from reportlab.lib.pagesizes import A4, landscape
 from backend.store import DATA, ROOT
 from backend.domain import grams
@@ -28,35 +28,38 @@ def measurement_time(record, reading):
     timestamp=datetime.fromisoformat(captured)+timedelta(seconds=reading['timestamp'])
     return timestamp.strftime('%Y-%m-%d %H:%M')
 
-def generate_report(kind, rows, balances, template=None):
+def generate_report(kind, rows, balances, template=None,report_no=None):
     font()
     template=template or (rows[0].get('template',{}) if kind=='daily' and rows else {})
     if kind=='daily' and len(rows)>1:
         target=DATA/'reports'/f'daily-{secrets.token_hex(6)}.zip'
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
-            for r in rows:
-                p=generate_report(kind,[r],balances)
-                out.write(p,p.name)
+            for index,r in enumerate(rows,1):
+                p=generate_report(kind,[r],balances,report_no=f'{report_no}-{index:02d}' if report_no else None)
+                out.write(p,f'{report_no}-{index:02d}_{r.get("record_no",r["id"])}.pdf' if report_no else p.name)
         return target
     target=DATA/'reports'/f'{kind}-{secrets.token_hex(6)}.pdf'
-    style=ParagraphStyle('cn',fontName='Chinese',fontSize=9,leading=15,wordWrap='CJK')
+    style=ParagraphStyle('cn',fontName='Chinese',fontSize=9,leading=12 if kind=='daily' else 15,wordWrap='CJK')
     title=ParagraphStyle('title',parent=style,fontSize=19,leading=28,spaceAfter=15)
+    available=(landscape(A4) if template.get('orientation')=='landscape' else A4)[0]-70
     def p(text): return Paragraph(escape(str(text)),style)
     def table(data,widths=None):
+        if widths:widths=[value*available/sum(widths) for value in widths]
         t=Table([[p(x) if not isinstance(x,(Image,Paragraph)) else x for x in row] for row in data],colWidths=widths,repeatRows=1,hAlign='LEFT')
-        t.setStyle(TableStyle([('FONTNAME',(0,0),(-1,-1),'Chinese'),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e9eff3')),('GRID',(0,0),(-1,-1),.4,colors.HexColor('#bac8d0')),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7)]))
+        padding=4 if kind=='daily' else 7
+        t.setStyle(TableStyle([('FONTNAME',(0,0),(-1,-1),'Chinese'),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e9eff3')),('GRID',(0,0),(-1,-1),.4,colors.HexColor('#bac8d0')),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('TOPPADDING',(0,0),(-1,-1),padding),('BOTTOMPADDING',(0,0),(-1,-1),padding)]))
         return t
     story=[]
-    signature=lambda r:Image(str(DATA/'signatures'/r['review']['signature']),width=95,height=36,kind='proportional') if r['review'].get('signature') else p('签名预览示例（非正式报告）')
+    signature=lambda r:KeepTogether([p(template.get('signature_label','签名：')),Image(str(DATA/'signatures'/r['review']['signature']),width=95,height=36,kind='proportional') if r['review'].get('signature') else p('签名预览示例')])
     if kind=='inventory':
         story=[Paragraph(escape(template.get('title','电子天平清单')),title),p('生成时间：'+datetime.now().strftime('%Y-%m-%d %H:%M')),Spacer(1,12)]
-        data=[['天平编号 / 唯一号','科室','量程(g) / d(mg)','砝码组 / 标称质量(g)','状态']]
+        data=[['天平编号 / 唯一号','科室','量程 g / d mg','砝码组 / 标称质量 g','状态']]
         for b in balances:
             data.append([b['code']+' / '+b['unique'],b['department'],b['maximum']+' / '+b['division'],b['weight_group']+' / '+', '.join(x['nominal'] for x in b['rules']),'启用' if b['active'] else '停用'])
         story.append(table(data,[125,65,90,150,50]))
     elif kind=='range':
         story=[Paragraph(escape(template.get('title','电子天平日期范围校验统计记录')),title),p('已复核记录；所有判定按g进行。签名仅表示完成复核。'),Spacer(1,12)]
-        data=[['拍摄日期 / 天平','标称质量(g)','测量示值 / 测量时间','校验结论','校验人 / 复核人']]
+        data=[['拍摄日期 / 天平','标称质量 g','测量示值 / 测量时间','校验结论','校验人 / 复核人']]
         for r in rows:
             for i,rule in enumerate(r['balance']['rules']):
                 values=[]
@@ -66,13 +69,15 @@ def generate_report(kind, rows, balances, template=None):
                 data.append([r['captured_at'][:16]+' / '+r['balance']['code'],rule['nominal'],'; '.join(values) or '缺失',r['conclusion'],r['operator_name']+' / '+r['review']['name']])
         story.append(table(data,[110,55,185,60,70]))
         for r in rows:
-            story.extend([Spacer(1,10),p(f"记录 {r['id']} / 复核人 {r['review']['name']} / {r['review']['at']}"),signature(r)])
+            story.extend([Spacer(1,10),p(f"记录 {r.get('record_no',r['id'])} / 复核人 {r['review']['name']} / {r['review']['at']}"),signature(r)])
     else:
         r=rows[0]; b=r['balance']
         story=[Paragraph(escape(template.get('title','电子天平日常校验记录表')),title)]
-        data=[['项目','记录内容'],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max(g) / d(mg)',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['校验日期',r['captured_at'].replace('T',' ')],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码唯一号（整盒）',b['weight_group']]]
+        data=[['项目','记录内容'],['记录编号',r.get('record_no',r['id'])],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max g / d mg',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['校验日期',r['captured_at'].replace('T',' ')],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码组编号',b['weight_group']]]
         story.extend([table(data,[180,300]),Spacer(1,12)])
-        data=[['砝码 / 次数','限度(g)','测量示值','换算(g)','测量时间','判定']]
+        names=['weighing','limits','value','grams','time','result']
+        headings=['砝码 / 次数','限度 g','测量示值','换算 g','测量时间','判定']
+        data=[[template.get('column_titles',{}).get(key,heading) for key,heading in zip(names,headings)]]
         for i,rule in enumerate(b['rules']):
             for j in range(1,rule.get('repeats',3)+1):
                 x=next((x for x in r['readings'] if x['rule_index']==i and x['repeat']==j),None)
@@ -80,14 +85,13 @@ def generate_report(kind, rows, balances, template=None):
                     g=grams(x['value'],x['unit']); ok=grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g')
                     data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),measurement_time(r,x),'符合' if ok else '超限'])
                 else: data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],'缺失','—','—','无效'])
-        names=['weighing','limits','value','grams','time','result']
         columns=template.get('columns',names)
         indexes=[names.index(name) for name in columns]
         data=[[row[i] for i in indexes] for row in data]
         widths=[(60,115,75,65,110,55)[i] for i in indexes]
-        available=740 if template.get('orientation')=='landscape' else 480
         widths=[w*available/sum(widths) for w in widths]
-        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('记录编号：'+r['id']),p('原视频 SHA256：'+r['sha256']),p(template.get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
+        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
+    if report_no:story.insert(1,p('报告编号：'+report_no))
     def footer(canvas,doc):
         canvas.setFont('Chinese',8); canvas.setFillColor(colors.HexColor('#667788'))
         canvas.drawString(40,22,'衡准 · 校验记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')

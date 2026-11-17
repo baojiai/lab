@@ -6,4 +6,5 @@ reportlab==5.1.0
 httpx==0.28.1
 pytest==9.2.0
 pypdf==6.21.4
+pypdfium2==5.15.2
 -r requirements-speech.txt

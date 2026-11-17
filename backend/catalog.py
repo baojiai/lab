@@ -10,6 +10,17 @@ from backend.store import connect, audit
 from backend.reports import generate_report
 
 COLUMNS=['weighing','limits','value','grams','time','result']
+DEFAULT_DAILY='default-daily'
+
+
+def ensure_default_template(con):
+    row=con.execute("SELECT body FROM settings WHERE key='template:default-daily'").fetchone()
+    if row:return dict(json.loads(row['body']),code=DEFAULT_DAILY)
+    legacy=con.execute("SELECT body FROM settings WHERE key='template'").fetchone()
+    old=json.loads(legacy['body']) if legacy else {}
+    body=dict(name='默认日常校验模板',title=old.get('title','电子天平日常校验记录表'),footer=old.get('footer','出现异常时应在备注栏准确记录，必要时及时报修。'),kind='daily',orientation='portrait',columns=COLUMNS.copy(),active=True,version=old.get('version',1),signature_label='签名：',column_titles={})
+    con.execute('INSERT INTO settings VALUES(?,?)',('template:'+DEFAULT_DAILY,json.dumps(body,ensure_ascii=False)))
+    return dict(body,code=DEFAULT_DAILY)
 
 class ReportTemplate(BaseModel):
     name:str=Field(min_length=1,max_length=80)
@@ -19,6 +30,14 @@ class ReportTemplate(BaseModel):
     orientation:Literal['portrait','landscape']='portrait'
     columns:list[Literal['weighing','limits','value','grams','time','result']]=Field(default_factory=lambda:COLUMNS.copy(),min_length=1,max_length=6)
     active:bool=True
+    signature_label:str=Field(default='签名：',min_length=1,max_length=40)
+    column_titles:dict[str,str]=Field(default_factory=dict)
+
+    @field_validator('column_titles')
+    @classmethod
+    def valid_titles(cls,value):
+        if any(key not in COLUMNS or not title.strip() or len(title)>40 for key,title in value.items()):raise ValueError('表头名称须为1至40字')
+        return value
 
     @field_validator('columns')
     @classmethod
@@ -113,7 +132,9 @@ def install_catalog(app,current,roles,fail):
 
     @app.get('/api/templates')
     def list_templates(u=Depends(current)):
-        with connect() as con:return entries(con,'template:')
+        with connect() as con:
+            ensure_default_template(con)
+            return entries(con,'template:')
 
     @app.put('/api/templates/{code}')
     def publish_template(code:str,body:ReportTemplate,u=Depends(current)):
@@ -122,6 +143,9 @@ def install_catalog(app,current,roles,fail):
         if not re.fullmatch('[A-Za-z0-9_-]{2,40}',code):fail('模板编号须为2～40位字母、数字、下划线或短横线')
         with connect() as con:
             con.execute('BEGIN IMMEDIATE')
+            if code==DEFAULT_DAILY:
+                ensure_default_template(con)
+                if body.kind!='daily' or not body.active:fail('默认日常模板须为启用的单日校验模板')
             row=con.execute('SELECT body FROM settings WHERE key=?',('template:'+code,)).fetchone()
             old=json.loads(row['body']) if row else {}
             out=dict(body.model_dump(),version=old.get('version',0)+1)
@@ -130,10 +154,17 @@ def install_catalog(app,current,roles,fail):
         return dict(out,code=code)
 
     @app.post('/api/template-preview')
-    def preview_template(body:ReportTemplate,u=Depends(current)):
+    def preview_template(body:ReportTemplate,format:Literal['pdf','images']='pdf',u=Depends(current)):
         roles(u,'admin','reviewer')
-        with connect() as con:b=json.loads(con.execute('SELECT body FROM balances ORDER BY code LIMIT 1').fetchone()['body'])
-        rows=[dict(rule_index=i,repeat=j,value=rule['nominal'],unit='g',timestamp=10+j*5) for i,rule in enumerate(b['rules']) for j in range(1,rule.get('repeats',3)+1)]
-        sample=dict(id='PREVIEW-SAMPLE',balance=b,template=body.model_dump(),captured_at='2026-01-01T09:00',readings=rows,checks={'clean':True,'level':True,'internal':'是'},conclusion='校验有效',notes='模板预览样本，不是正式校验记录',operator_name='示例检验人员',sha256='预览样本',review={'name':'示例复核人员','signature':None,'opinion':'仅供版式预览','at':'2026-01-01T10:00'})
-        path=generate_report(body.kind,[sample],[b],body.model_dump())
+        from backend.template_preview import sample_record,render_pages
+        with connect() as con:
+            candidates=[json.loads(row['body']) for row in con.execute('SELECT body FROM balances ORDER BY code')]
+        b=next((b for b in candidates if len(b.get('rules',[]))==3),None)
+        if b is None:
+            b=dict(code='TP001',unique='示例天平',department='示例科室',maximum='220',division='0.1',correction='内部校正',active=True,weight_group='FM001',rules=[dict(nominal=str(n),lower=str(n*.9995),upper=str(n*1.0005),repeats=3) for n in (200,50,10)])
+        sample=sample_record(b,body.model_dump())
+        path=generate_report(body.kind,[sample],[b],body.model_dump(),report_no='BG-预览')
+        if format=='images':
+            try:return {'pages':render_pages(path),'sample':sample}
+            finally:path.unlink(missing_ok=True)
         return FileResponse(path,media_type='application/pdf',filename=path.name,content_disposition_type='inline')
