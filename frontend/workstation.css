@@ -28,3 +28,26 @@ h1{font-size:24px;letter-spacing:0;margin-bottom:7px}h2{font-size:16px}small,.mu
 .record-ledger .toolbar>#filter{grid-column:4;grid-row:2;min-height:40px;padding-inline:20px}
 @container(max-width:760px){.record-ledger>.toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}.record-ledger .toolbar>div:nth-child(n){grid-area:auto}.record-ledger .toolbar>#filter{grid-column:2;grid-row:auto;justify-self:end}}
 @container(max-width:400px){.record-ledger>.toolbar{grid-template-columns:minmax(0,1fr)}.record-ledger .toolbar>#filter{grid-column:1;justify-self:stretch}}
+.subtitle:empty{display:none}
+.upload-layout{display:flex;flex-direction:column;gap:20px;max-width:1120px;margin:0 auto}
+.upload-layout>.panel{margin:0}
+.upload-layout .panel-head{padding:18px 24px}
+.upload-layout h2{font-size:18px}
+.upload-guide .panel-body{padding:24px}
+.shooting-requirements{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;list-style:none;counter-reset:shooting;padding:0;margin:0}
+.shooting-requirements li{counter-increment:shooting;min-width:0}
+.shooting-requirements h3{font-size:16px;line-height:1.6;margin:0 0 10px}
+.shooting-requirements h3::before{content:'0' counter(shooting);color:#2b6087;margin-right:10px}
+.shooting-requirements p{font-size:14px;line-height:1.9;color:#526674;margin:0;overflow-wrap:anywhere}
+.upload-entry .panel-body{padding:24px}
+.upload-entry .upload-zone{padding:24px;margin-bottom:24px}
+.upload-entry .upload-zone strong{font-size:17px;line-height:1.6;margin:0 0 10px}
+.upload-entry small,.upload-entry label{font-size:14px;line-height:1.7}
+.upload-entry small{display:block}
+.upload-entry #file{font-size:14px;margin-top:16px!important}
+.upload-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 28px;margin-bottom:24px;align-items:start}
+.upload-fields .field{margin:0;min-width:0}
+.upload-fields input,.upload-fields select{font-size:15px;min-height:44px}
+.upload-entry label:has(input[type=checkbox]){display:flex;align-items:baseline;gap:6px;margin:0}
+.upload-entry .section-note{font-size:14px}
+@media(max-width:800px){.shooting-requirements{grid-template-columns:1fr;gap:20px}.upload-fields{grid-template-columns:1fr}.upload-layout .panel-head,.upload-layout .panel-body{padding:18px}.upload-entry .upload-zone{padding:18px 14px}}
