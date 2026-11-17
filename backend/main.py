@@ -727,7 +727,8 @@ def audit_list(u=Depends(current)):
                 "SELECT 1 FROM users u WHERE u.role='reviewer' AND u.code=COALESCE("
                 "(SELECT code FROM user_code_aliases WHERE old_code=a.actor),a.actor)) "
                 "ORDER BY a.id DESC LIMIT 500",actions)]
-        return [dict(x) for x in con.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 500')]
+        from backend.admin_audit import process_logs
+        return process_logs(con)
 
 def yolo_available():
     try:

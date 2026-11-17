@@ -61,7 +61,7 @@ def test_operator_can_register_balance_and_use_it_without_overwriting():
         edited=copy.deepcopy(created);edited['department']='检验二室'
         assert c.put('/api/balances/ZZ009',json=edited).status_code==200
         assert c.get('/api/records/'+r['id']).json()['balance']==created
-        assert any(x['action']=='录入新天平' and x['target']=='ZZ009' for x in c.get('/api/audit').json())
+        with connect() as con:assert con.execute("SELECT 1 FROM audit WHERE action='录入新天平' AND target='ZZ009'").fetchone()
 
 def test_decimal_and_stability():
     assert grams('200042.4','mg')==grams('200.0424','g')
@@ -759,8 +759,28 @@ def test_reviewer_audit_only_contains_reviewer_review_and_export_work():
         assert all(row['actor']=='QY001' for row in filtered)
         assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告'} for row in rows)
         assert len(rows)<=500
-        login(c,'admin');assert any(row['action']=='分析完成' for row in c.get('/api/audit').json())
+        login(c,'admin');admin_rows=c.get('/api/audit').json()
+        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改'} for row in admin_rows)
+        with connect() as con:assert con.execute("SELECT COUNT(*) FROM audit WHERE target='reviewer-audit-noise'").fetchone()[0]==501
         login(c,'JY001');assert c.get('/api/audit').status_code==403
+
+
+def test_admin_audit_exposes_only_process_milestones_and_truthful_results():
+    from backend.store import audit
+    with TestClient(app) as c:
+        with connect() as con:
+            for actor,action,detail in [('JY001','提交复核',{}),('QY001','复核确认并锁定',{'conclusion':'校验有效'}),('QY001','复核确认并锁定',{'conclusion':'天平异常'}),('QY001','复核确认并锁定',{'conclusion':'过程无效'}),('QY001','退回修改',{}),('JY001','确认或修正示值',{'secret':'should-not-show'}),('QY001','导出PDF',{})]:
+                audit(con,{'code':actor},action,'admin-workflow-log',detail)
+            for _ in range(501):audit(con,None,'语音转写完成','admin-workflow-noise',{})
+        login(c,'admin');rows=c.get('/api/audit').json()
+        milestones=[row for row in rows if row['target']=='admin-workflow-log']
+        assert len(milestones)==5
+        assert all('detail' not in row for row in rows)
+        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改'} for row in rows)
+        assert any('检验人员李一（JY001）提交复核'==row['summary'] for row in milestones)
+        assert any('复核通过' in row['summary'] for row in milestones if row['conclusion']=='校验有效')
+        assert all('复核通过' not in row['summary'] for row in milestones if row['conclusion'] in ('天平异常','过程无效'))
+        with connect() as con:assert con.execute("SELECT COUNT(*) FROM audit WHERE target='admin-workflow-noise'").fetchone()[0]==501
 
 
 def test_device_preview_recognizes_registered_cards_and_enforces_permissions(monkeypatch):

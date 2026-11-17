@@ -1,0 +1,9 @@
+.admin-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.admin-stats .stat{text-align:left;border-radius:6px;box-shadow:none;padding:20px 24px;min-height:116px;background:#fff}
+.admin-stats .stat>span{font-size:14px;color:#52647c}
+.admin-stats .stat .num{display:block;font-size:32px;font-weight:600;margin:12px 0 0;color:#2b6087;line-height:1.2}
+.admin-stats .stat:hover{background:#f7faff;border-color:#9db9d0}
+.admin-row-actions{display:flex;gap:8px;flex-wrap:wrap}.admin-row-actions button{font-size:13px;padding:7px 12px}
+.admin-log-table td:first-child{width:220px}.admin-log-table td:nth-child(2){white-space:normal;line-height:1.8;font-size:14px}.role-duties{white-space:normal;min-width:250px;line-height:1.8}
+@media(max-width:700px){.admin-stats{gap:12px}.admin-stats .stat{padding:16px;min-height:110px}.admin-stats .stat .num{font-size:29px}.admin-stats .stat>span{font-size:13px}.admin-row-actions button{min-height:44px}}
+@media(max-width:700px){.admin-log-table{white-space:normal}.admin-log-table td,.admin-log-table th{padding:12px}.admin-log-table td:first-child{width:110px;line-height:1.8}.admin-log-table td:nth-child(2){font-size:13px}}
