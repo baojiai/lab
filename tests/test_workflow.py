@@ -730,19 +730,26 @@ def test_paged_records_keep_operator_scope_and_omit_large_diagnostics():
         assert c.put('/api/backups',json={'enabled':True,'interval_hours':0}).status_code==422
 
 
-def test_record_date_filters_use_upload_time_and_preserve_capture_date():
+def test_record_date_filters_use_video_time_and_preserve_original_timestamps():
     with TestClient(app) as c:
         login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         for index,stamp in enumerate(['2098-01-02T00:00:00+08:00','2098-01-02T23:59:59+08:00','2098-01-03T00:00:00+08:00']):
-            r=make_record(b,'upload-date-filter-'+str(index));r.update(imported_at=stamp,captured_at='1999-12-31')
+            r=make_record(b,'upload-date-filter-'+str(index));r.update(imported_at='2099-02-03T12:34:56+08:00',captured_at='1999-12-31',speech={'candidates':[{'date':stamp[:10],'datetime':stamp[:16]}]})
             with connect() as con:save(con,r)
         for paginated in (False,True):
             result=c.get('/api/records',params={'start':'2098-01-02','end':'2098-01-02','paginated':str(paginated).lower()}).json()
             rows=result['items'] if paginated else result
             assert {r['id'] for r in rows}=={'upload-date-filter-0','upload-date-filter-1'}
             assert all(r['captured_at']=='1999-12-31' for r in rows)
-            assert {r['imported_at'] for r in rows}=={'2098-01-02T00:00:00+08:00','2098-01-02T23:59:59+08:00'}
+            assert {r['imported_at'] for r in rows}=={'2099-02-03T12:34:56+08:00'}
+            assert {r['calibration_time'] for r in rows}=={'2098-01-02T00:00','2098-01-02T23:59'}
         assert c.get('/api/records',params={'start':'1999-12-31','end':'1999-12-31','paginated':'true'}).json()['total']==0
+        r['status']='reviewed'
+        with connect() as con:save(con,r);before=con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]
+        result=c.get('/api/records/'+r['id']).json()
+        assert result['calibration_time']=='2098-01-03T00:00'
+        assert result['captured_at']=='1999-12-31'
+        with connect() as con:assert con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]==before
 
 
 def test_reviewer_audit_only_contains_reviewer_review_and_export_work():

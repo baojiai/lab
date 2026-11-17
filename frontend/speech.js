@@ -10,17 +10,16 @@ export function bindSpeech(r,edit,ui){
  document.querySelectorAll('[data-speech-time]').forEach(b=>b.onclick=()=>{$('#video').currentTime=+b.dataset.speechTime;$('#video').play().catch(()=>{});$('#video').scrollIntoView({behavior:'smooth',block:'center'})});
  on('[data-action="speech"]','click',async()=>{if(r.speech?.status==='running')throw Error('语音正在识别，请等待完成');if(r.speech?.status==='completed'&&!confirm('重新识别语音？已保存的日期会保留。'))return;await api(`/records/${r.id}/speech`,'POST');await navigate('detail',r.id)});
  on('[data-action="srt"]','click',()=>download(`/records/${r.id}/subtitles?format=srt`));
- const showDate=(c)=>formModal('核对拍摄日期',
+ const showDate=(c)=>formModal('核对校验时间',
   (c?`<div class="notice">语音证据 ${c.timestamp.toFixed(1)} 秒 · ${esc(c.text)}</div>`:'')+
-  field('日期（年 / 月 / 日）',`<input type="date" name="day" required value="${esc(c?.date||r.captured_at?.split('T')[0]||'')}">`)+
-  ((c?c.datetime:r.captured_at)?.includes('T')?'<label><input type="checkbox" name="keep_clock" checked> 日期相同时保留原有时间</label>':'')+
+  field('日期（年 / 月 / 日）',`<input type="date" name="day" required value="${esc(c?.date||r.calibration_time?.split('T')[0]||'')}">`)+
+  field('时间（时:分，未口述可留空）',`<input type="time" name="clock" step="60" value="${esc((c?.datetime||r.calibration_time||'').length>=16?(c?.datetime||r.calibration_time).slice(11,16):'')}">`)+
   field('核对依据 / 修正原因',`<textarea name="reason" minlength="3" required>${c?'已核对视频口述：'+esc(c.text):''}</textarea>`),
   async fd=>{
    const day=fd.get('day');
-   const original=r.captured_at||'';
-   const preserved=fd.has('keep_clock')&&(c?(c.date===day&&c.datetime):(original.split('T')[0]===day&&original));
-   const body={captured_at:preserved||day,reason:fd.get('reason')};
-   const candidateId=c?.id||(preserved?r.date_evidence?.candidate?.id:null);
+   const clock=fd.get('clock');
+   const body={captured_at:day+(clock?'T'+clock:''),reason:fd.get('reason')};
+   const candidateId=c?.id;
    if(candidateId&&r.speech?.candidates?.some(x=>x.id===candidateId))body.candidate_id=candidateId;
    await api(`/records/${r.id}/date`,'PUT',body);
    await navigate('detail',r.id);

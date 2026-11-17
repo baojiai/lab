@@ -376,6 +376,8 @@ def signature_preview(u=Depends(current)):
 
 @app.get('/api/records')
 def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',paginated:bool=False,summary:bool=False,attention:bool=False,limit:int=Query(default=50,ge=1,le=200),offset:int=Query(default=0,ge=0),u=Depends(current)):
+    from backend.record_time import sqlite_calibration_time
+    video_time="video_time(json_extract(body,'$.captured_at'),json_extract(body,'$.speech.candidates'),json_extract(body,'$.date_evidence'))"
     clauses=[];values=[]
     for field,value in (('balance.code',balance),('status',status),('conclusion',conclusion)):
         if value:clauses.append(f"json_extract(body,'$.{field}')=?");values.append(value)
@@ -384,15 +386,16 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
         clauses.append("json_extract(body,'$.operator') IN ("+','.join('?' for _ in codes)+')');values.extend(codes)
     if operator:
         clauses.append("instr(lower(json_extract(body,'$.operator')||json_extract(body,'$.operator_name')||COALESCE((SELECT code FROM user_code_aliases WHERE old_code=json_extract(body,'$.operator')),'')),lower(?))>0");values.append(operator)
-    if start:clauses.append("substr(json_extract(body,'$.imported_at'),1,10)>=?");values.append(start)
-    if end:clauses.append("substr(json_extract(body,'$.imported_at'),1,10)<=?");values.append(end)
+    if start:clauses.append(f"substr({video_time},1,10)>=?");values.append(start)
+    if end:clauses.append(f"substr({video_time},1,10)<=?");values.append(end)
     if attention:clauses.append("json_extract(body,'$.conclusion')<>'校验有效'")
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
     expression="json_remove(body,'$.speech','$.ocr_diagnostics','$.candidates','$.cards','$.analysis_history','$.stability_history','$.identity_ocr_history')" if summary or paginated else 'body'
     with connect() as con:
+        con.create_function('video_time',3,sqlite_calibration_time,deterministic=True)
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
-        query=f'SELECT {expression} AS body FROM records'+where+' ORDER BY rowid DESC'
-        rows=[json.loads(x['body']) for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
+        query=f'SELECT {expression} AS body,{video_time} AS calibration_time FROM records'+where+' ORDER BY rowid DESC'
+        rows=[json.loads(x['body'])|{'calibration_time':x['calibration_time']} for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
         aliases=dict(con.execute('SELECT old_code,code FROM user_code_aliases').fetchall())
         for r in rows:r['operator_current_code']=aliases.get(r['operator'],r['operator'])
     return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
@@ -401,6 +404,8 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
 def detail(ident:str,u=Depends(current)):
     with connect() as con:
         r=record(con,ident,u)
+        from backend.record_time import time_fields
+        r.update(time_fields(r))
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
