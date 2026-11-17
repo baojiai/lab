@@ -1,6 +1,6 @@
-export function bindWorkbench(r,{on,navigate,back}){
+export function bindWorkbench(r,{on,navigate}){
  const video=document.getElementById('video');
- on('[data-back-records]','click',()=>back?back():navigate('records'));
+ on('[data-back-records]','click',()=>navigate('records'));
  on('[data-open-instrument]','click',()=>document.querySelector('[data-action="notes"]')?.click());
  document.querySelectorAll('[data-video-offset]').forEach(button=>button.onclick=()=>video.currentTime=Math.max(0,Math.min(r.duration,video.currentTime+Number(button.dataset.videoOffset))));
  on('#video-speed','change',event=>video.playbackRate=Number(event.target.value));
