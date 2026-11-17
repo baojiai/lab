@@ -39,7 +39,7 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         target=DATA/'reports'/f'daily-{secrets.token_hex(6)}.zip'
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
             for index,r in enumerate(rows,1):
-                p=generate_report(kind,[r],balances,report_no=f'{report_no}-{index:02d}' if report_no else None)
+                p=generate_report(kind,[r],balances,template,report_no=f'{report_no}-{index:02d}' if report_no else None)
                 out.write(p,f'{report_no}-{index:02d}_{r.get("record_no",r["id"])}.pdf' if report_no else p.name)
         return target
     target=DATA/'reports'/f'{kind}-{secrets.token_hex(6)}.pdf'

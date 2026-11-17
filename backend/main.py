@@ -838,7 +838,7 @@ def template_save(body:TemplateInput,u=Depends(current)):
 from backend.reports import generate_report
 
 @app.get('/api/reports')
-def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,render_preview:bool=False,template_id:str='',u=Depends(current)):
+def report_export(kind:Literal['daily','range','inventory']='daily',balance:str='',start:str='',end:str='',conclusion:str='',record_id:str='',preview:bool=False,render_preview:bool=False,template_id:str='',template_version:int=0,u=Depends(current)):
     roles(u,'reviewer','admin')
     with connect() as con:
         from backend.numbering import record_number
@@ -850,8 +850,9 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
         if balance: bs=[b for b in bs if b['code']==balance]
         if kind!='inventory' and not rows: fail('所选范围内没有已复核记录')
         template=template_by_id(con,template_id,kind,fail) if template_id else None
-        if kind=='daily' and template_id:fail('单日记录使用创建时的模板快照，不能改写历史报告格式')
-        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
+        if template and template_version and template.get('version')!=template_version:fail('模板版本已更新，请刷新页面后重新预览',409)
+        template_info={key:template.get(key) for key in ('code','name','version')} if template else None
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'template':template_info,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
         export_id=None
         if not render_preview:
             audit(con,u,'导出PDF',kind,{'kind':kind,'file':'','records':[r['id'] for r in rows]})
@@ -860,7 +861,7 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
         path=generate_report(kind,rows[:1] if render_preview and kind=='daily' else rows,bs,template,report_no=report_no)
         if render_preview:return FileResponse(path,media_type='application/pdf',filename=path.name,content_disposition_type='inline')
         for r in rows:audit(con,u,'导出记录报告',r['id'],{'kind':kind,'file':path.name})
-        con.execute('UPDATE audit SET detail=? WHERE id=?',(json.dumps({'kind':kind,'report_no':report_no,'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows]},ensure_ascii=False),export_id))
+        con.execute('UPDATE audit SET detail=? WHERE id=?',(json.dumps({'kind':kind,'report_no':report_no,'start':start,'end':end,'balance':balance,'file':path.name,'records':[r['id'] for r in rows],'template':template_info},ensure_ascii=False),export_id))
     return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=report_no+path.suffix)
 
 install_catalog(app,current,roles,fail)

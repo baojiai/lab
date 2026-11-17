@@ -784,6 +784,45 @@ def test_free_table_dynamic_sections_for_all_report_types_and_orientations():
                 assert '动态区块报告' in text and '{{' not in text
 
 
+def test_daily_export_preview_and_zip_use_selected_current_template_without_rewriting_records():
+    from pypdf import PdfReader
+    import zipfile
+    with TestClient(app) as c:
+        login(c,'QY001');b=copy.deepcopy(c.get('/api/balances').json()[0]);b['code']='EXPORTGRID'
+        originals={}
+        for n in (1,2):
+            r=make_record(b,f'current-template-{n}')
+            r.update(status='reviewed',template={'title':'记录原模板标题'},review={'name':'齐一','signature':None,'opinion':'复核通过','at':'2026-11-18T09:00'})
+            with connect() as con:
+                save(con,r);originals[r['id']]=con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]
+        body={'name':'刚修改的模板','title':'当前模板新标题','kind':'daily','layout':free_layout()}
+        saved=c.put('/api/templates/current-export-grid',json=body).json()
+        params={'kind':'daily','balance':b['code'],'template_id':saved['code'],'template_version':saved['version']}
+        summary=c.get('/api/reports',params={**params,'preview':True})
+        assert summary.status_code==200,summary.text
+        assert summary.json()['template']=={'code':saved['code'],'name':saved['name'],'version':saved['version']}
+        preview=c.get('/api/reports',params={**params,'render_preview':True})
+        assert preview.status_code==200,preview.text
+        text=''.join(p.extract_text() for p in PdfReader(io.BytesIO(preview.content)).pages)
+        assert '当前模板新标题' in text and '记录原模板标题' not in text and '自定义仪器名称' in text
+        exported=c.get('/api/reports',params=params)
+        assert exported.status_code==200,exported.text
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+            assert len(archive.namelist())==2
+            for filename in archive.namelist():
+                text=''.join(p.extract_text() for p in PdfReader(io.BytesIO(archive.read(filename))).pages)
+                assert '当前模板新标题' in text and '记录原模板标题' not in text
+        original=c.get('/api/reports',params={'kind':'daily','record_id':'current-template-1','render_preview':True})
+        assert '记录原模板标题' in ''.join(p.extract_text() for p in PdfReader(io.BytesIO(original.content)).pages)
+        audit=c.get('/api/audit').json()
+        row=next(row for row in audit if row['action']=='导出PDF' and json.loads(row['detail']).get('balance')==b['code'])
+        assert json.loads(row['detail'])['template']['version']==saved['version']
+        assert c.put('/api/templates/current-export-grid',json={**body,'title':'下一版模板'}).status_code==200
+        for extra in ({'preview':True},{'render_preview':True},{}):assert c.get('/api/reports',params={**params,**extra}).status_code==409
+        with connect() as con:
+            for ident,raw in originals.items():assert con.execute('SELECT body FROM records WHERE id=?',(ident,)).fetchone()[0]==raw
+
+
 def test_unified_default_template_and_actual_image_preview():
     import base64
     from pypdf import PdfReader

@@ -1,8 +1,9 @@
+import {rememberTemplateChoice} from './report-template-choice.js';
 import {defaultLayout,mountGrid} from './table-grid.js';
 const headings={weighing:'砝码 / 次数',limits:'限度 g',value:'测量示值',grams:'换算 g',time:'测量时间',result:'判定'};
 const kinds={daily:'单日校验报告',range:'日期范围统计',inventory:'天平清单'};
 export async function templateEditor(code,ui){
- const {$,api,head,esc,navigate,back,toast}=ui;
+ const {$,api,head,esc,navigate,back,toast,templateScope}=ui;
  const content=$('#content');content.innerHTML=head('报告模板','')+'<div class="panel panel-body" role="status">正在读取模板…</div>';
  const templates=await api('/templates');if($('#content')!==content)return;
  const existing=templates.find(t=>t.code===code);
@@ -27,5 +28,5 @@ export async function templateEditor(code,ui){
  $('#template-editor-form').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(preview,650)});
  $('#template-editor-form').addEventListener('change',event=>{if(event.target.matches('[name=kind],[data-template-column]')){draft=collect();draft.layout=null;grid=null;draft.columns=Object.keys(headings);design()}clearTimeout(timer);timer=setTimeout(preview,100)});
  $('#refresh-template-preview').onclick=preview;$('#cancel-template-edit').onclick=leave;$('#close-template-editor').onclick=leave;
- $('#template-editor-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('#template-editor-error').textContent='';draft=collect();try{if(!existing&&templates.some(t=>t.code===draft.code))throw Error('模板编号已存在，请使用其他编号');await api('/templates/'+encodeURIComponent(draft.code),'PUT',draft);toast('模板已保存');leave()}catch(error){$('#template-editor-error').textContent=error.message}finally{button.disabled=false}};
+ $('#template-editor-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('#template-editor-error').textContent='';draft=collect();try{if(!existing&&templates.some(t=>t.code===draft.code))throw Error('模板编号已存在，请使用其他编号');await api('/templates/'+encodeURIComponent(draft.code),'PUT',draft);if(draft.active)rememberTemplateChoice(templateScope,draft.kind,draft.code);toast('模板已保存');leave()}catch(error){$('#template-editor-error').textContent=error.message}finally{button.disabled=false}};
 }
