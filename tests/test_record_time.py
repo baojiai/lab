@@ -7,7 +7,7 @@ def test_unique_spoken_time_takes_precedence_over_upload_day():
 
 def test_date_only_speech_does_not_invent_a_clock():
     assert calibration_time('2026-11-17',[{'date':'2026-09-10'}])=='2026-09-10'
-    assert calibration_time('2026-09-10T15:45',[{'date':'2026-09-10'}])=='2026-09-10T15:45'
+    assert calibration_time('2026-09-10T15:45',[{'date':'2026-09-10'}])=='2026-09-10'
 
 
 def test_consistent_date_and_hour_candidates_keep_greatest_precision():

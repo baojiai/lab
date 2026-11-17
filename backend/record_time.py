@@ -11,8 +11,6 @@ def calibration_time(captured, candidates=None, evidence=None):
     if values:
         best=max(values,key=len)
         if any(not best.startswith(value) for value in values):return None
-        if len(best)==10 and captured and captured.startswith(best) and len(captured)>10:
-            return captured[:16]
         return best
     return captured[:16] if captured else None
 
