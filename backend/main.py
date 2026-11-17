@@ -384,8 +384,8 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
         clauses.append("json_extract(body,'$.operator') IN ("+','.join('?' for _ in codes)+')');values.extend(codes)
     if operator:
         clauses.append("instr(lower(json_extract(body,'$.operator')||json_extract(body,'$.operator_name')||COALESCE((SELECT code FROM user_code_aliases WHERE old_code=json_extract(body,'$.operator')),'')),lower(?))>0");values.append(operator)
-    if start:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)>=?");values.append(start)
-    if end:clauses.append("substr(json_extract(body,'$.captured_at'),1,10)<=?");values.append(end)
+    if start:clauses.append("substr(json_extract(body,'$.imported_at'),1,10)>=?");values.append(start)
+    if end:clauses.append("substr(json_extract(body,'$.imported_at'),1,10)<=?");values.append(end)
     if attention:clauses.append("json_extract(body,'$.conclusion')<>'校验有效'")
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
     expression="json_remove(body,'$.speech','$.ocr_diagnostics','$.candidates','$.cards','$.analysis_history','$.stability_history','$.identity_ocr_history')" if summary or paginated else 'body'
