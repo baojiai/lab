@@ -20,7 +20,7 @@ def ensure_default_template(con):
     if row:return dict(json.loads(row['body']),code=DEFAULT_DAILY)
     legacy=con.execute("SELECT body FROM settings WHERE key='template'").fetchone()
     old=json.loads(legacy['body']) if legacy else {}
-    body=with_layout(dict(name='默认日常校验模板',title=old.get('title','电子天平日常校验记录表'),footer=old.get('footer','出现异常时应在备注栏准确记录，必要时及时报修。'),kind='daily',orientation='portrait',columns=COLUMNS.copy(),active=True,version=old.get('version',1),signature_label='签名：',column_titles={}))
+    body=with_layout(dict(name='默认日常校验模板',title=old.get('title','电子天平日常校验记录表'),footer=old.get('footer',''),kind='daily',orientation='portrait',columns=COLUMNS.copy(),active=True,version=old.get('version',1),signature_label='签名：',column_titles={}))
     con.execute('INSERT INTO settings VALUES(?,?)',('template:'+DEFAULT_DAILY,json.dumps(body,ensure_ascii=False)))
     return dict(body,code=DEFAULT_DAILY)
 

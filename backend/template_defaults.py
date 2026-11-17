@@ -1,5 +1,16 @@
 """One canonical editable layout for current templates; no client-side substitute."""
 from backend.table_layout import TableLayout
+import copy
+
+STANDARD_NOTE='出现异常时应在备注栏准确记录，必要时及时报修。'
+
+def without_standard_note(template):
+    result=copy.deepcopy(template)
+    def clean(text):return text.replace('注：'+STANDARD_NOTE,'').replace(STANDARD_NOTE,'').strip() if STANDARD_NOTE in text else text
+    result['footer']=clean(result.get('footer',''))
+    for cell in (result.get('layout') or {}).get('cells',[]):
+        cell['text']=clean(cell.get('text',''))
+    return result
 
 NAMES=['weighing','limits','value','grams','time','result']
 HEADINGS=['砝码 / 次数','允许范围 g','测量示值','换算 g','测量时间','判定']
@@ -34,13 +45,14 @@ def default_layout(template):
     return TableLayout(rows=row,cols=count,widths=[widths[key] for key in columns],heights=[20]*row,cells=cells).model_dump()
 
 def with_layout(template):
+    template=without_standard_note(template)
     return template if template.get('layout') else dict(template,layout=default_layout(template))
 
 def migrate_current_templates(con,audit):
     import json
     for key,body in con.execute("SELECT key,body FROM settings WHERE key LIKE 'template:%'").fetchall():
         old=json.loads(body)
-        if old.get('layout'):continue
+        if old.get('layout') and old==without_standard_note(old):continue
         new=dict(with_layout(old),version=old.get('version',0)+1)
         con.execute('UPDATE settings SET body=? WHERE key=?',(json.dumps(new,ensure_ascii=False),key))
         audit(con,None,'升级报告模板版式',key[9:],{'before':old,'after':new})

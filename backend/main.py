@@ -811,7 +811,7 @@ def confirm_date(ident:str,body:DateConfirmation,u=Depends(current)):
         save(con,r);audit(con,u,'确认校验拍摄时间',ident,{'before':before,'after':r['captured_at'],'evidence':r['date_evidence'],'reason':body.reason})
     return r
 
-DEFAULT_TEMPLATE={'title':'电子天平日常校验记录表','footer':'注：出现异常时应在备注栏准确记录，必要时及时报修。','version':1}
+DEFAULT_TEMPLATE={'title':'电子天平日常校验记录表','footer':'','version':1}
 
 class TemplateInput(BaseModel):
     title:str=Field(min_length=1,max_length=80)

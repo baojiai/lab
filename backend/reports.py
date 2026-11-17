@@ -35,6 +35,8 @@ def measurement_time(record, reading):
 def generate_report(kind, rows, balances, template=None,report_no=None):
     font()
     template=template or (rows[0].get('template',{}) if kind=='daily' and rows else {})
+    from backend.template_defaults import without_standard_note
+    template=without_standard_note(template)
     if kind=='daily' and len(rows)>1:
         target=DATA/'reports'/f'daily-{secrets.token_hex(6)}.zip'
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
@@ -94,7 +96,7 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         data=[[row[i] for i in indexes] for row in data]
         widths=[(60,115,75,65,110,55)[i] for i in indexes]
         widths=[w*available/sum(widths) for w in widths]
-        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer','注：出现异常时应在备注栏准确记录，必要时及时报修。'))])
+        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer',''))])
     if template.get('layout'):
         from backend.table_layout import grid_story
         story=grid_story(template['layout'],kind,rows,balances,template,report_no,available,style)
