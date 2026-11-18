@@ -835,6 +835,30 @@ dialog label {
   .stat .num small {
     margin-left: 5px;
   }
+  .workflow-stats.admin-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .admin-stats .stat {
+    min-width: 0;
+    min-height: 94px;
+    padding: 12px 8px;
+  }
+  .admin-stats .stat > span {
+    display: block;
+    max-width: 4em;
+    min-height: 32px;
+    line-height: 16px;
+    overflow-wrap: anywhere;
+  }
+  .admin-stats .stat .num {
+    margin-top: 6px;
+    font-size: 24px;
+  }
+  .admin-stats .stat .num small {
+    font-size: 10px;
+    margin-left: 3px;
+  }
   .toolbar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 13px;
