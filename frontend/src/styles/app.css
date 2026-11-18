@@ -761,6 +761,7 @@ dialog label {
     z-index: 30;
     width: 100%;
     height: auto;
+    overflow: visible;
     padding: 16px 12px 10px;
   }
   .brand {
@@ -772,7 +773,8 @@ dialog label {
   .nav {
     display: flex;
     flex-direction: row;
-    overflow: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
     gap: 5px;
     padding-bottom: 3px;
   }
@@ -909,6 +911,9 @@ dialog label {
   }
   .table-wrap {
     max-width: 100%;
+  }
+  .record-management > .record-preview {
+    display: none;
   }
   .people-table,
   .people-table tbody {
