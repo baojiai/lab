@@ -30,7 +30,7 @@ onMounted(load);
   ><TaskState :loading="loading" :error="error" @retry="load"
     ><Panel title="内置角色"
       ><div class="table-wrap">
-        <table>
+        <table class="role-definitions-table">
           <thead>
             <tr>
               <th>角色</th>
@@ -51,7 +51,7 @@ onMounted(load);
       </div></Panel
     ><Panel title="当前角色分配"
       ><div class="table-wrap">
-        <table>
+        <table class="role-assignments-table">
           <thead>
             <tr>
               <th>人员编号</th>

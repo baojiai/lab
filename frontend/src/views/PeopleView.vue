@@ -46,7 +46,7 @@ onMounted(load);
       empty-text="暂无人员账号"
       @retry="load"
       ><div class="table-wrap">
-        <table>
+        <table class="people-table">
           <thead>
             <tr>
               <th>人员编号</th>
@@ -59,12 +59,14 @@ onMounted(load);
           </thead>
           <tbody>
             <tr v-for="u in users" :key="u.code">
-              <td class="mono">{{ u.code }}</td>
-              <td>{{ u.name }}</td>
-              <td>{{ roles[u.role] }}</td>
-              <td><StatusTag :value="u.active ? '启用' : '停用'" /></td>
-              <td>{{ u.role === 'reviewer' ? (u.has_signature ? '已绑定' : '未绑定') : '—' }}</td>
-              <td>
+              <td class="mono" data-label="人员编号">{{ u.code }}</td>
+              <td data-label="姓名">{{ u.name }}</td>
+              <td data-label="角色">{{ roles[u.role] }}</td>
+              <td data-label="状态"><StatusTag :value="u.active ? '启用' : '停用'" /></td>
+              <td data-label="复核签名">
+                {{ u.role === 'reviewer' ? (u.has_signature ? '已绑定' : '未绑定') : '—' }}
+              </td>
+              <td class="people-actions">
                 <div class="admin-row-actions">
                   <button :data-admin-user="u.code" @click="edit(u)">编辑人员</button
                   ><button v-if="u.role === 'reviewer'" :data-admin-sign="u.code" @click="sign(u)">
