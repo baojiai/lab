@@ -7,7 +7,10 @@ wheelhouse/
 *.log
 tmp/
 backups/
-models/
+models/*
+!models/balance_display.onnx
+!models/balance_display.sha256
+!models/README.md
 .env
 .env.*
 !.env.example
