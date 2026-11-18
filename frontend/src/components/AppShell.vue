@@ -1,11 +1,19 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { state, roles, clearSession, toast } from '../services/state.js';
 import { api } from '../services/api.js';
 import { navigate } from '../services/navigation.js';
 import { formModal, field } from '../services/forms.js';
 const route = useRoute();
+const main = ref(null);
+watch(
+  () => route.fullPath,
+  async () => {
+    await nextTick();
+    main.value?.scrollTo({ top: 0, left: 0 });
+  }
+);
 const names = {
   dashboard: '工作台',
   upload: '视频校验',
@@ -108,7 +116,7 @@ async function logout() {
         </button>
       </nav>
     </aside>
-    <main class="main">
+    <main ref="main" class="main">
       <header class="topbar">
         <div class="breadcrumb">
           {{ state.user.role === 'admin' ? '系统管理' : '校验管理'
