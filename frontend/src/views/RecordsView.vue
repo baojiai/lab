@@ -29,6 +29,10 @@ const route = useRoute(),
   previewError = ref(''),
   previewId = ref('');
 const limit = 30;
+const filtersExpanded = ref(false);
+const filterCount = computed(
+  () => Object.values(filter).filter((value) => value !== '' && value !== false).length
+);
 let request,
   detailRequest,
   alive = true;
@@ -93,6 +97,7 @@ async function load() {
   }
 }
 function apply() {
+  filtersExpanded.value = false;
   offset.value = 0;
   load();
 }
@@ -149,7 +154,24 @@ onBeforeUnmount(() => {
   </div>
   <div class="record-management">
     <section class="panel record-ledger">
-      <form class="toolbar" @submit.prevent="apply">
+      <button
+        id="toggle-record-filters"
+        class="mobile-filter-toggle"
+        :aria-expanded="filtersExpanded"
+        aria-controls="record-filter-form"
+        @click="filtersExpanded = !filtersExpanded"
+      >
+        <span
+          >筛选<span v-if="filterCount"> · {{ filterCount }} 项</span></span
+        >
+        <span>{{ filtersExpanded ? '收起' : '展开' }}</span>
+      </button>
+      <form
+        id="record-filter-form"
+        class="toolbar"
+        :class="{ 'is-open': filtersExpanded }"
+        @submit.prevent="apply"
+      >
         <div>
           <label for="fb">天平编号</label
           ><select id="fb" v-model="filter.balance">
