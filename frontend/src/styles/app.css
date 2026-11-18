@@ -756,7 +756,9 @@ dialog label {
     display: block;
   }
   .sidebar {
-    position: static;
+    position: sticky;
+    top: 0;
+    z-index: 30;
     width: 100%;
     height: auto;
     padding: 16px 12px 10px;
