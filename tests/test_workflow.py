@@ -25,6 +25,20 @@ def sample_video():
 def login(client,code):
     assert client.post('/api/login',json={'code':code,'password':'TestPassword123!'}).status_code==200
 
+
+def test_frontend_release_is_served_without_a_node_development_server():
+    import re
+    with TestClient(app) as c:
+        response=c.get('/')
+        assert response.status_code==200 and '/assets/' in response.text
+        assert 'src="/app.js"' not in response.text
+        script=re.search(r'<script[^>]+src="([^"]+)"',response.text).group(1)
+        asset=c.get(script)
+        assert asset.status_code==200 and 'javascript' in asset.headers['content-type']
+        cards=c.get('/cards.html')
+        assert cards.status_code==200 and 'JY001' in cards.text
+        assert c.get('/api/me').status_code==401
+
 def test_operator_can_register_balance_and_use_it_without_overwriting():
     import cv2
     import numpy as np

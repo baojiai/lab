@@ -1,0 +1,1 @@
+import{j as e,y as t}from"./api-Ciz0SUTb.js";function n(){let n=e(!1),r=e(``),i=0,a=!0;async function o(e){let t=++i;n.value=!0,r.value=``;try{return await e(()=>a&&i===t)}catch(e){a&&i===t&&e.name!==`AbortError`&&(r.value=e.message)}finally{a&&i===t&&(n.value=!1)}}return t(()=>{a=!1,i++}),{loading:n,error:r,run:o}}export{n as t};
