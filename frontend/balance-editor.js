@@ -27,6 +27,7 @@ export async function assignPlan(balance,ui){
 export async function renderPlans(ui){
  const {$,api,panel,esc,on,formModal,field,navigate}=ui;
  const [plans,groups]=await Promise.all([api('/calibration-plans'),api('/weight-groups')]);
+ if(ui.isCurrent&&!ui.isCurrent())return;
  $('#content').insertAdjacentHTML('beforeend',panel('校验方案',`<div class="panel-body"><button id="new-calibration-plan">新增校验方案</button>${plans.map(p=>`<div class="audit"><strong>${esc(p.name)}</strong> · ${p.dual?'双量程':'单量程'} · ${p.rules.map(r=>`${esc(r.nominal)}g × ${r.repeats||3}`).join(' / ')} · ${p.active?'启用':'停用'} <button data-edit-plan="${esc(p.code)}">编辑方案</button></div>`).join('')}</div>`));
  function edit(plan){
   const base=plan||{code:'',name:'',dual:false,weight_group:'',stability_indicator:'circle_absent',active:true,rules:Array.from({length:3},()=>({nominal:'',lower:'',upper:'',range:'单量程',repeats:3}))};

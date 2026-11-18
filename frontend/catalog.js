@@ -2,6 +2,7 @@ const columnNames={weighing:'砝码与次数',limits:'允许范围',value:'原�
 export async function renderCatalog(ui){
  const {$,on,api,formModal,field,panel,esc,navigate,modal,me}=ui;
  const [groups,templates]=await Promise.all([api('/weight-groups'),api('/templates')]);
+ if(ui.isCurrent&&!ui.isCurrent())return;
  $('#content').insertAdjacentHTML('beforeend',panel('整盒砝码组',`<div class="panel-body"><button id="new-group">新增砝码组</button>${groups.map(g=>`<div class="audit"><strong>${esc(g.code)} · ${esc(g.name)}</strong>　${esc(g.masses.join(' / '))} g · ${g.active?'启用':'停用'} <button data-group="${esc(g.code)}">编辑</button></div>`).join('')}</div>`)+panel('报告模板',`<div class="panel-body"><button id="new-template">新增模板</button>${templates.map(t=>`<div class="audit template-list-row"><div><strong>${esc(t.name)}</strong><span>${esc({daily:'单日校验报告',range:'日期范围统计',inventory:'天平清单'}[t.kind])} · 版本 ${t.version} · ${t.active?'启用':'停用'}</span></div><button data-template="${esc(t.code)}">修改模板</button></div>`).join('')}</div>`));
 
  if(me.role==='admin'){

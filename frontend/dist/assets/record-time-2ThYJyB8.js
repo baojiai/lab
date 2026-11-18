@@ -1,0 +1,1 @@
+function e(e){if(!e)return`待核对`;let t=String(e).replace(`T`,` `);return t.length>=16?t.slice(0,16):t.slice(0,10)}export{e as t};

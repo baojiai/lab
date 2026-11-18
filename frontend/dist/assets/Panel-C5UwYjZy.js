@@ -1,0 +1,1 @@
+import{c as e,et as t,l as n,o as r,w as i,x as a}from"./api-Ciz0SUTb.js";var o={class:`panel`},s={key:0,class:`panel-head`},c={__name:`Panel`,props:{title:String},setup(c){return(l,u)=>(a(),n(`section`,o,[c.title||l.$slots.actions?(a(),n(`div`,s,[r(`h2`,null,t(c.title),1),i(l.$slots,`actions`)])):e(``,!0),i(l.$slots,`default`)]))}};export{c as t};

@@ -881,4 +881,8 @@ def saved_report(filename:str,u=Depends(current)):
     if not found or not path.is_file():fail('报告不存在',404)
     return FileResponse(path,media_type='application/zip' if path.suffix=='.zip' else 'application/pdf',filename=(number+path.suffix) if number else filename)
 
-app.mount('/',StaticFiles(directory=ROOT/'frontend',html=True),name='frontend')
+from pathlib import Path
+frontend_directory=Path(os.getenv('BALANCE_FRONTEND',str(ROOT/'frontend'/'dist')))
+if not (frontend_directory/'index.html').is_file():
+    raise RuntimeError('缺少前端构建文件，请在 frontend 目录执行 npm ci 和 npm run build')
+app.mount('/',StaticFiles(directory=frontend_directory,html=True),name='frontend')
