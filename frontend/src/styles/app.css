@@ -809,7 +809,7 @@ dialog label {
     padding: 20px 12px;
   }
   h1 {
-    font-size: 22px;
+    font-size: 20px;
   }
   .page-head {
     gap: 12px;
@@ -826,16 +826,18 @@ dialog label {
     gap: 9px;
   }
   .stat {
-    padding: 15px 12px;
-    min-height: 112px;
+    padding: 12px 10px;
+    min-height: 88px;
   }
   .stat > span {
     font-size: 12px;
   }
   .stat .num {
-    font-size: 29px;
+    font-size: 24px;
+    margin-top: 7px;
   }
   .stat .num small {
+    font-size: 11px;
     margin-left: 5px;
   }
   .workflow-stats.admin-stats {
