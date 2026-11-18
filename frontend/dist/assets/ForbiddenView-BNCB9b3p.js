@@ -1,0 +1,1 @@
+import{P as e,l as t,o as n,x as r}from"./api-Ciz0SUTb.js";import{u as i}from"./index-BtNKC8LF.js";var a={class:`panel view-state`,role:`alert`},o={__name:`ForbiddenView`,setup(o){return(o,s)=>(r(),t(`section`,a,[s[1]||=n(`h1`,null,`当前账号无权访问该页面`,-1),n(`button`,{class:`primary`,onClick:s[0]||=t=>e(i)(`dashboard`)},`返回工作台`)]))}};export{o as default};

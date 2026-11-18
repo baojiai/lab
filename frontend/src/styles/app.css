@@ -840,6 +840,29 @@ dialog label {
     font-size: 11px;
     margin-left: 5px;
   }
+  .workflow-stats:not(.admin-stats) {
+    gap: 6px;
+    margin-bottom: 18px;
+  }
+  .workflow-stats:not(.admin-stats) .stat {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 10px;
+    border-radius: 5px;
+  }
+  .workflow-stats:not(.admin-stats) .stat .num {
+    display: inline;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .workflow-stats:not(.admin-stats) .stat .num small {
+    display: none;
+  }
   .workflow-stats.admin-stats {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
