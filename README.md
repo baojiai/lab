@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 .venv/Scripts/python.exe scripts/download_speech_model.py
 ```
 
-第二步在有网的准备机下载固定版本的语音模型（约500MB）；只使用OCR时可以暂不准备语音模型。仓库包含源码、测试和文档，模型、离线wheelhouse、原始客户文件及本地业务数据不纳入版本库。
+第二步在有网的准备机下载固定版本的语音模型（约500MB）；只使用OCR时可以暂不准备语音模型。仓库包含源码、测试、文档及运行使用的 YOLO 权重 `models/balance_display.onnx`。语音模型、离线wheelhouse、原始客户文件及本地业务数据不纳入版本库。
 
 此开发工作区已安装 `.venv`。安装完成后，在项目目录用 PowerShell 运行：
 
@@ -79,7 +79,7 @@ $env:YOLO_ONNX_PATH = 'C:\models\balance_display.onnx'
 .\start.ps1
 ```
 
-可用 `YOLO_ONNX_PATH` 指定其他本地模型，替换权重后需重启服务。模型文件随部署单独拷贝。未配置模型时仍可使用人工 ROI。YOLO 负责定位数字区域，OCR 读取示值、单位和开头卡片，稳定判定保留圆圈消失和连续 2 秒的要求。
+可用 `YOLO_ONNX_PATH` 指定其他本地模型，替换权重后需重启服务。默认 YOLO ONNX 权重随源码提供，校验信息见 `models/README.md`；原始训练压缩包和语音模型通过完整交接包提供。未配置模型时仍可使用人工 ROI。YOLO 负责定位数字区域，OCR 读取示值、单位和开头卡片，稳定判定保留圆圈消失和连续 2 秒的要求。
 
 直接开发调试： http://127.0.0.1:8765/docs 。所有业务API都需先在页面登录。前端通过同源Cookie访问 `/api`，无需单独的Node构建服务器。
 
