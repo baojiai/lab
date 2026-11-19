@@ -55,17 +55,36 @@ export function mountRecordDetail(root, id, ui) {
           '处理进度',
           `<div class="panel-body"><p>${esc(active.message || active.stage)}</p><progress value="${active.progress || 0}" max="100"></progress> ${active.progress || 0}%</div>`
         );
-      timer = setTimeout(() => detailView().catch((error) => toast(error.message)), 2500);
+      timer = setTimeout(
+        () =>
+          detailView().catch((error) => {
+            if (!root.isConnected || route !== 'detail' || selected !== id) return;
+            if (error.status === 409 || error.status === 404) {
+              root.innerHTML = panel(
+                '视频核验结果',
+                `<div class="panel-body" role="alert">${esc(error.message)}</div><div class="panel-body"><button data-back-records>返回校验记录</button></div>`
+              );
+              on('[data-back-records]', 'click', () => navigate('records'));
+            } else {
+              toast(error.message);
+            }
+          }),
+        2500
+      );
       return;
     }
     const edit =
       me.role === 'operator' &&
       (r.operator === me.code || (me.previous_codes || []).includes(r.operator)) &&
-      ['confirming', 'returned', 'failed', 'pending'].includes(r.status);
+      ['confirming', 'returned', 'failed', 'pending', 'identity_pending'].includes(r.status);
+    const identityReview =
+      me.role === 'reviewer' &&
+      r.identity_review_required &&
+      ['confirming', 'returned', 'failed', 'identity_pending'].includes(r.status);
     $('#content').innerHTML =
       head(
         r.balance.code + ' 校验核对',
-        `<span class="record-number">记录编号：${esc(r.record_no || r.id)}</span><span class="record-dates"><span>校验时间：${esc(minuteTime(r.calibration_time))}</span><span>上传时间：${esc(minuteTime(r.imported_at))}</span></span><span class="record-owner">${esc(r.operator_name)} ${esc(r.operator_current_code || r.operator)} · ${esc(r.balance.unique)}</span>`,
+        `<span class="record-number">${r.record_no ? '记录编号：' + esc(r.record_no) : '临时视频 · 待核对编号'}</span><span class="record-dates"><span>校验时间：${esc(minuteTime(r.calibration_time))}</span><span>上传时间：${esc(minuteTime(r.imported_at))}</span></span><span class="record-owner">${esc(r.operator_name)} ${esc(r.operator_current_code || r.operator)} · ${esc(r.balance.unique)}</span>`,
         `<div>${tag(r.status)} ${tag(r.conclusion)}</div>`
       ) +
       workbench(r, edit, {
@@ -79,6 +98,7 @@ export function mountRecordDetail(root, id, ui) {
         speechPanel,
         verificationPanel,
         role: me.role,
+        identityReview,
       });
     bindWorkbench(r, { on, navigate });
     on('[data-action="auto-verify"]', 'click', async () => {
@@ -128,8 +148,13 @@ export function mountRecordDetail(root, id, ui) {
         async (fd) => {
           let b = Object.fromEntries(fd);
           b.timestamp = +b.timestamp;
-          await api(`/records/${r.id}/identity`, 'POST', b);
-          await navigate('detail', r.id);
+          const result = await api(`/records/${r.id}/identity`, 'POST', b);
+          if (result.rejected) {
+            await navigate('records');
+            toast(result.message);
+          } else {
+            await navigate('detail', r.id);
+          }
         }
       )
     );

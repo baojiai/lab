@@ -98,7 +98,15 @@ onBeforeUnmount(() => (alive = false));
                 }}</small>
               </td>
               <td>{{ b.maximum }} / {{ b.division }}</td>
-              <td>{{ hasPlan(b) ? b.plan_id || '原有方案' : '待配置' }}</td>
+              <td>
+                {{ hasPlan(b) ? b.plan_id || '原有方案' : '待配置' }}
+                <small v-if="b.plan_version" class="cell-secondary">
+                  方案 V{{ b.plan_version }} · 砝码组 {{ b.weight_group }}
+                  <template v-if="b.weight_group_version != null"
+                    >V{{ b.weight_group_version }}</template
+                  >
+                </small>
+              </td>
               <td>{{ b.rules.map((r) => r.nominal).join(' / ') || '—' }}</td>
               <td><StatusTag :value="b.active ? '启用' : '停用'" /></td>
               <td>

@@ -111,7 +111,7 @@ def transcribe_file(path,callback=None,limit=None):
 def progress(ident,**fields):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
-        r.setdefault('speech',{}).update(fields);save(con,r)
+        if r is not None:r.setdefault('speech',{}).update(fields);save(con,r)
 
 def match_spoken_date(entered,candidates):
     if not entered or not candidates:
@@ -128,11 +128,13 @@ def match_spoken_date(entered,candidates):
 def transcribe_record(ident):
     try:
         with connect() as con:r=get_record(con,ident)
+        if r is None:return
         rows=transcribe_file(DATA/'videos'/r['video'],lambda p:progress(ident,progress=min(p,99),message='正在识别视频语音'))
         candidates=extract_dates(rows)
         from backend.speech_calls import extract_calls, associate_calls
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
+            if r is None:return
             r['speech'].update(status='completed',progress=100,message='语音转写完成',segments=rows,candidates=candidates,weighing_calls=extract_calls(rows),completed_at=now())
             r['speech']['date_match']=match_spoken_date(r.get('captured_at'),candidates)
             associate_calls(r)

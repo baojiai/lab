@@ -51,7 +51,6 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
     from reportlab.lib import colors
     from backend.store import DATA
     from backend.record_time import calibration_time
-    from backend.reports import measurement_time
     from backend.domain import grams
     r=rows[0] if rows else {};b=r.get('balance') or (balances[0] if balances else {});review=r.get('review') or {};checks=r.get('checks') or {}
     value=calibration_time(r.get('captured_at'),r.get('speech',{}).get('candidates'),r.get('date_evidence'))
@@ -59,13 +58,13 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
     def para(text,ps):return Paragraph(escape(str(text)).replace('\n','<br/>'),ps)
     def detail_table(key,width,ps):
         if key=='readings':
-            names=['weighing','limits','value','grams','time','result'];headings=['砝码 / 次数','限度 g','测量示值','换算 g','测量时间','判定'];columns=template.get('columns',names)
+            names=['weighing','limits','value','grams','result'];headings=['砝码 / 次数','限度 g','测量示值','换算 g','判定'];columns=template.get('columns',names)
             data=[[template.get('column_titles',{}).get(n,headings[names.index(n)]) for n in columns]]
             for i,rule in enumerate(b.get('rules',[])):
                 for j in range(1,rule.get('repeats',3)+1):
                     x=next((x for x in r.get('readings',[]) if x['rule_index']==i and x['repeat']==j),None)
                     g=grams(x['value'],x['unit']) if x else None
-                    item=dict(weighing=f"{rule['nominal']}g / {j}",limits=rule['lower']+' ~ '+rule['upper'],value=x['value']+x['unit'] if x else '缺失',grams=str(g) if x else '—',time=measurement_time(r,x) if x else '—',result=('符合' if grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g') else '超限') if x else '无效')
+                    item=dict(weighing=f"{rule['nominal']}g / {j}",limits=rule['lower']+' ~ '+rule['upper'],value=x['value']+x['unit'] if x else '缺失',grams=str(g) if x else '—',result=('符合' if grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g') else '超限') if x else '无效')
                     data.append([item[n] for n in columns])
         elif key=='records':
             data=[['记录编号','校验时间','天平','称量示值','结论','复核人']]
@@ -100,12 +99,13 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
                 key=match.group(1);binding=READING.fullmatch(key)
                 if not binding:return str(values.get(key,''))
                 i,j,field=binding.groups();i=int(i);j=int(j);rules=b.get('rules',[])
+                if field=='time':return ''
                 if i>=len(rules) or j>rules[i].get('repeats',3):return '—'
                 rule=rules[i];x=next((x for x in r.get('readings',[]) if x['rule_index']==i and x['repeat']==j),None)
                 if field in ('nominal','lower','upper'):return rule[field]
                 if not x:return '缺失'
                 g=grams(x['value'],x['unit'])
-                return {'value':x['value']+' '+x['unit'],'grams':str(g),'time':measurement_time(r,x),'result':'符合' if grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g') else '超限'}[field]
+                return {'value':x['value']+' '+x['unit'],'grams':str(g),'result':'符合' if grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g') else '超限'}[field]
             text=TOKEN.sub(resolve,text)
             content=para(text,ps)
             if cell.get('bold'):content=Paragraph('<b>'+escape(text).replace('\n','<br/>')+'</b>',ps)
@@ -154,8 +154,8 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
     extra=[x for x in r.get('readings',[]) if (x['rule_index'],x['repeat']) not in bound]
     if kind=='daily' and bound and extra and not any('{{readings}}' in c.get('text','') for c in layout['cells']):
         from reportlab.platypus import Spacer
-        data=[['砝码 / 次数','测量示值','测量时间']]+[[f"{b['rules'][x['rule_index']]['nominal']}g / {x['repeat']}",x['value']+' '+x['unit'],measurement_time(r,x)] for x in extra]
-        more=Table([[para(v,style) for v in row] for row in data],colWidths=[available/3]*3,repeatRows=1,splitInRow=1)
+        data=[['砝码 / 次数','测量示值']]+[[f"{b['rules'][x['rule_index']]['nominal']}g / {x['repeat']}",x['value']+' '+x['unit']] for x in extra]
+        more=Table([[para(v,style) for v in row] for row in data],colWidths=[available/2]*2,repeatRows=1,splitInRow=1)
         more.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,colors.HexColor('#bac8d0')),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e9eff3'))]))
         story.extend([Spacer(1,12),more])
     return story

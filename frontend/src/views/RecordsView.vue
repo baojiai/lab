@@ -38,6 +38,7 @@ let request,
   alive = true;
 const metrics = computed(() =>
   [
+    ['待核对身份', 'identity_pending'],
     ['待确认', 'confirming'],
     ['待复核', 'pending'],
     ['已复核', 'reviewed'],

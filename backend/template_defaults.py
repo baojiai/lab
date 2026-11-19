@@ -1,6 +1,7 @@
 """One canonical editable layout for current templates; no client-side substitute."""
 from backend.table_layout import TableLayout
 import copy
+import re
 
 STANDARD_NOTE='出现异常时应在备注栏准确记录，必要时及时报修。'
 
@@ -12,8 +13,42 @@ def without_standard_note(template):
         cell['text']=clean(cell.get('text',''))
     return result
 
-NAMES=['weighing','limits','value','grams','time','result']
-HEADINGS=['砝码 / 次数','允许范围 g','测量示值','换算 g','测量时间','判定']
+NAMES=['weighing','limits','value','grams','result']
+HEADINGS=['砝码 / 次数','允许范围 g','测量示值','换算 g','判定']
+READING_TIME=re.compile(r'\{\{\s*reading_\d+_\d+_time\s*\}\}')
+
+
+def without_reading_times(template):
+    result=copy.deepcopy(template)
+    if 'columns' in result:result['columns']=[name for name in result['columns'] if name!='time']
+    labels={'测量时间','读取时间','读数时间'}
+    old_heading=(result.get('column_titles') or {}).pop('time',None)
+    if old_heading:labels.add(old_heading)
+    layout=result.get('layout')
+    if not layout:return result
+    blank_columns=set()
+    for cell in layout['cells']:
+        original=cell.get('text','')
+        text=READING_TIME.sub('',original)
+        if text!=original:
+            for label in labels:text=re.sub(re.escape(label)+r'\s*[：:]\s*', '',text)
+            text=text.strip()
+        if text.strip() in labels:text=''
+        if original!=text and not text and cell.get('colspan',1)==1:blank_columns.add(cell['col'])
+        cell['text']=text
+    # Collapse only dedicated legacy time columns, preserving custom cells and spans.
+    blank_columns={col for col in blank_columns if not any(
+        cell['col']==col and cell.get('colspan',1)==1 and cell['text'].strip() for cell in layout['cells'])}
+    if len(blank_columns)==layout['cols']:return result
+    if blank_columns:
+        kept=[col for col in range(layout['cols']) if col not in blank_columns]
+        cells=[]
+        for cell in layout['cells']:
+            start=cell['col'];end=start+cell.get('colspan',1)
+            covered=[col for col in kept if start<=col<end]
+            if covered:cells.append(dict(cell,col=kept.index(covered[0]),colspan=len(covered)))
+        layout.update(cols=len(kept),widths=[layout['widths'][col] for col in kept],cells=cells)
+    return result
 
 def default_layout(template):
     columns=template.get('columns') or NAMES;count=len(columns);cells=[];row=0
@@ -33,7 +68,7 @@ def default_layout(template):
         for i in range(3):
             for j in range(1,4):
                 token=lambda key:f'{{{{reading_{i}_{j}_{key}}}}}'
-                values=dict(weighing=token('nominal')+f' g / {j}',limits=token('lower')+' ~ '+token('upper'),value=token('value'),grams=token('grams'),time=token('time'),result=token('result'))
+                values=dict(weighing=token('nominal')+f' g / {j}',limits=token('lower')+' ~ '+token('upper'),value=token('value'),grams=token('grams'),result=token('result'))
                 cells.extend(cell(row,col,values[key]) for col,key in enumerate(columns));row+=1
         for label,key in [('校验结论','conclusion'),('备注','notes'),('检验人员','operator'),('复核意见','opinion'),('复核人员','reviewer')]:full(label+'：{{'+key+'}}')
         full(template.get('signature_label','签名：'));full('{{signature}}')
@@ -41,18 +76,19 @@ def default_layout(template):
         full('{{records}}' if template['kind']=='range' else '{{balances}}')
         if template['kind']=='range':full('复核人员：{{reviewer}}');full(template.get('signature_label','签名：'));full('{{signature}}')
     full('{{footer}}')
-    widths=dict(zip(NAMES,[95,120,90,75,120,65]))
+    widths=dict(zip(NAMES,[95,120,90,75,65]))
     return TableLayout(rows=row,cols=count,widths=[widths[key] for key in columns],heights=[20]*row,cells=cells).model_dump()
 
 def with_layout(template):
-    template=without_standard_note(template)
+    template=without_reading_times(without_standard_note(template))
     return template if template.get('layout') else dict(template,layout=default_layout(template))
 
 def migrate_current_templates(con,audit):
     import json
     for key,body in con.execute("SELECT key,body FROM settings WHERE key LIKE 'template:%'").fetchall():
         old=json.loads(body)
-        if old.get('layout') and old==without_standard_note(old):continue
-        new=dict(with_layout(old),version=old.get('version',0)+1)
+        normalized=with_layout(old)
+        if old==normalized:continue
+        new=dict(normalized,version=old.get('version',0)+1)
         con.execute('UPDATE settings SET body=? WHERE key=?',(json.dumps(new,ensure_ascii=False),key))
         audit(con,None,'升级报告模板版式',key[9:],{'before':old,'after':new})

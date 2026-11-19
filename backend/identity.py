@@ -3,8 +3,51 @@ from collections import defaultdict
 from datetime import datetime
 import re
 import unicodedata
+import logging
 import cv2
 from backend.store import connect,get_record,save,audit,now,DATA,canonical_code
+
+REJECTED_UPLOAD='拒绝身份不一致视频'
+REJECTION_MESSAGE='视频中的操作人员与当前登录人员不一致。请由实际操作人员登录后重新上传。'
+
+
+def identity_conflict(r, con):
+    expected=canonical_code(r['operator'],con)
+    observed=r.get('detected_operator')
+    return r.get('identity_status')=='mismatch' or bool(observed and canonical_code(observed,con)!=expected)
+
+
+def identity_eligible(r, con):
+    return r.get('identity_status')=='verified' and bool(r.get('balance_verified')) and not identity_conflict(r,con)
+
+
+def settle_identity(con,r,reviewed_by=None):
+    if not r.get('identity_pending'):
+        return False
+    if identity_conflict(r,con):
+        con.execute('DELETE FROM records WHERE id=?',(r['id'],))
+        con.execute('DELETE FROM audit WHERE target=?',(r['id'],))
+        evidence={'detected_operator':r.get('detected_operator')}
+        if reviewed_by:evidence['reviewed_by']=reviewed_by
+        audit(con,{'code':r['operator']},REJECTED_UPLOAD,r['id'],evidence)
+        return True
+    if identity_eligible(r,con):
+        r.pop('identity_pending')
+        if r['status']=='identity_pending':r['status']='confirming'
+        audit(con,{'code':r['operator']},'上传校验视频',r['id'],{'identity_verified':True})
+    elif r['status']=='confirming':
+        r['status']='identity_pending'
+    return False
+
+
+def cleanup_rejected_upload(ident):
+    if not re.fullmatch(r'[0-9a-f]{16}',ident):return
+    try:
+        (DATA/'videos'/(ident+'.mp4')).unlink(missing_ok=True)
+        for image in (DATA/'evidence').glob(ident+'-*.jpg'):
+            image.unlink(missing_ok=True)
+    except OSError:
+        logging.getLogger(__name__).exception('拒绝上传后暂未清理原视频 %s',ident)
 
 def card_candidates(lines,timestamp,width,people,devices):
     found=[]
@@ -52,13 +95,15 @@ def apply_identity_result(r,result,people,devices):
     balance=balances[0]['code'] if len(balances)==1 else None
     r['detected_operator']=person;r['detected_balance']=balance
     warnings=[]
+    authorized=(r.get('identity_confirmation') or {}).get('source')=='reviewer'
     if person:
         # 高置信度多帧结果可直接判断与登录编号一致与否；未登记编号仍保留。
-        r['identity_status']='verified' if person==expected and person in people else ('mismatch' if person!=expected else 'unknown')
+        observed=canonical_code(person)
+        r['identity_status']='verified' if observed==expected and observed in people else ('mismatch' if observed!=expected else 'unknown')
         if person not in people:warnings.append(f'识别到人员编号{person}，尚未在启用的检验人员资料中登记')
-        if person!=expected:warnings.append(f'视频人员编号{person}与当前登录人员编号{expected}不一致')
+        if observed!=expected:warnings.append(f'视频人员编号{person}与当前登录人员编号{expected}不一致')
     else:
-        if not r.get('identity_confirmation'):r['identity_status']='unknown'
+        if not authorized and r.get('identity_status')!='mismatch':r['identity_status']='unknown'
         warnings.append('未取得唯一的多帧人员卡片结果，请查看候选与证据')
     if balance:
         mapped=devices.get(balance)
@@ -66,7 +111,7 @@ def apply_identity_result(r,result,people,devices):
         if mapped is None:warnings.append(f'识别到天平编号{balance}，尚未在天平资料中登记')
         if not r['balance_verified']:warnings.append(f'视频天平编号{balance}与所选天平{r["balance"]["code"]}未匹配')
     else:
-        if not r.get('identity_confirmation'):r['balance_verified']=False
+        if not authorized:r['balance_verified']=False
         warnings.append('未取得唯一的多帧天平卡片结果，请查看候选与证据')
     manual=r.get('identity_confirmation')
     if manual and ((person and person!=manual['person']) or (balance and balance!=manual['balance'])):
@@ -78,7 +123,12 @@ def scan_record_cards(ident):
     from backend.inference_runtime import ordered_map
     try:
         with connect() as con:
+            con.execute('BEGIN IMMEDIATE')
             r=get_record(con,ident)
+            if r is None:return
+            if r.get('identity_ocr',{}).get('status')!='running':
+                r['identity_ocr']={'status':'running','progress':0,'message':'正在核验视频编号'}
+                save(con,r)
             people={x['code'] for x in con.execute('SELECT code FROM users WHERE role="operator" AND active=1')}
             import json
             devices={}
@@ -111,9 +161,15 @@ def scan_record_cards(ident):
         result={'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':until,'sampled_frames':samples,'candidates':summarize(candidates),'completed_at':now()}
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
-            apply_identity_result(r,result,people,devices);save(con,r)
-            audit(con,None,'OCR识别编号卡片完成',ident,{'operator':r.get('detected_operator'),'balance':r.get('detected_balance'),'warnings':r['identity_warnings']})
+            if r is None:return
+            apply_identity_result(r,result,people,devices)
+            rejected=settle_identity(con,r)
+            if not rejected:
+                save(con,r)
+                audit(con,None,'OCR识别编号卡片完成',ident,{'operator':r.get('detected_operator'),'balance':r.get('detected_balance'),'warnings':r['identity_warnings']})
+        if rejected:cleanup_rejected_upload(ident)
     except Exception as e:
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
+            if r is None:return
             r.setdefault('identity_ocr',{}).update(status='failed',message='编号识别失败：'+str(e));save(con,r)

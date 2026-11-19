@@ -1,1 +1,0 @@
-var e=(e,t)=>`report-template:${e}:${t}`;function t(t,n,r){try{sessionStorage.setItem(e(t,n),r)}catch{}}function n(t,n,r){let i=null;try{i=sessionStorage.getItem(e(t,n))}catch{}return i===``||r.some(e=>e.code===i&&e.kind===n&&e.active)?i:n===`daily`&&r.some(e=>e.code===`default-daily`&&e.active)?`default-daily`:``}export{t as n,n as t};

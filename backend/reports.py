@@ -35,8 +35,8 @@ def measurement_time(record, reading):
 def generate_report(kind, rows, balances, template=None,report_no=None):
     font()
     template=template or (rows[0].get('template',{}) if kind=='daily' and rows else {})
-    from backend.template_defaults import without_standard_note
-    template=without_standard_note(template)
+    from backend.template_defaults import without_standard_note,without_reading_times
+    template=without_reading_times(without_standard_note(template))
     if kind=='daily' and len(rows)>1:
         target=DATA/'reports'/f'daily-{secrets.token_hex(6)}.zip'
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as out:
@@ -65,13 +65,13 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         story.append(table(data,[125,65,90,150,50]))
     elif kind=='range':
         story=[Paragraph(escape(template.get('title','电子天平日期范围校验统计记录')),title),p('已复核记录；所有判定按g进行。签名仅表示完成复核。'),Spacer(1,12)]
-        data=[['拍摄日期 / 天平','标称质量 g','测量示值 / 测量时间','校验结论','校验人 / 复核人']]
+        data=[['拍摄日期 / 天平','标称质量 g','测量示值','校验结论','校验人 / 复核人']]
         for r in rows:
             for i,rule in enumerate(r['balance']['rules']):
                 values=[]
                 for x in sorted(r['readings'],key=lambda x:x['repeat']):
                     if x['rule_index']==i:
-                        values.append(f"第{x['repeat']}次 {x['value']}{x['unit']} / {measurement_time(r,x)}")
+                        values.append(f"第{x['repeat']}次 {x['value']}{x['unit']}")
                 data.append([r['captured_at'][:16]+' / '+r['balance']['code'],rule['nominal'],'; '.join(values) or '缺失',r['conclusion'],r['operator_name']+' / '+r['review']['name']])
         story.append(table(data,[110,55,185,60,70]))
         for r in rows:
@@ -81,20 +81,20 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         story=[Paragraph(escape(template.get('title','电子天平日常校验记录表')),title)]
         data=[['项目','记录内容'],['记录编号',r.get('record_no',r['id'])],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max g / d mg',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['校验日期',r['captured_at'].replace('T',' ')],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码组编号',b['weight_group']]]
         story.extend([table(data,[180,300]),Spacer(1,12)])
-        names=['weighing','limits','value','grams','time','result']
-        headings=['砝码 / 次数','限度 g','测量示值','换算 g','测量时间','判定']
+        names=['weighing','limits','value','grams','result']
+        headings=['砝码 / 次数','限度 g','测量示值','换算 g','判定']
         data=[[template.get('column_titles',{}).get(key,heading) for key,heading in zip(names,headings)]]
         for i,rule in enumerate(b['rules']):
             for j in range(1,rule.get('repeats',3)+1):
                 x=next((x for x in r['readings'] if x['rule_index']==i and x['repeat']==j),None)
                 if x:
                     g=grams(x['value'],x['unit']); ok=grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g')
-                    data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),measurement_time(r,x),'符合' if ok else '超限'])
-                else: data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],'缺失','—','—','无效'])
+                    data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],x['value']+x['unit'],str(g),'符合' if ok else '超限'])
+                else: data.append([f"{rule['nominal']}g / {j}",rule['lower']+' ~ '+rule['upper'],'缺失','—','无效'])
         columns=template.get('columns',names)
         indexes=[names.index(name) for name in columns]
         data=[[row[i] for i in indexes] for row in data]
-        widths=[(60,115,75,65,110,55)[i] for i in indexes]
+        widths=[(60,115,75,65,55)[i] for i in indexes]
         widths=[w*available/sum(widths) for w in widths]
         story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer',''))])
     if template.get('layout'):

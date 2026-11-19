@@ -11,7 +11,7 @@ from backend.reports import generate_report
 from backend.table_layout import TableLayout
 from backend.template_defaults import with_layout
 
-COLUMNS=['weighing','limits','value','grams','time','result']
+COLUMNS=['weighing','limits','value','grams','result']
 DEFAULT_DAILY='default-daily'
 
 
@@ -39,15 +39,18 @@ class ReportTemplate(BaseModel):
     @field_validator('column_titles')
     @classmethod
     def valid_titles(cls,value):
-        if any(key not in COLUMNS or not title.strip() or len(title)>40 for key,title in value.items()):raise ValueError('表头名称须为1至40字')
+        if any(key not in (*COLUMNS,'time') or not title.strip() or len(title)>40 for key,title in value.items()):raise ValueError('表头名称须为1至40字')
         return value
 
     @field_validator('columns')
     @classmethod
     def essential_columns(cls,value):
-        if len(set(value))!=len(value) or not {'weighing','value','time','result'}.issubset(value):
-            raise ValueError('模板必须保留砝码次数、原单位示值、读取时间和判定列，且列不能重复')
+        if len(set(value))!=len(value) or not {'weighing','value','result'}.issubset(value):
+            raise ValueError('模板必须保留砝码次数、原单位示值和判定列，且列不能重复')
         return value
+
+class PublishTemplate(ReportTemplate):
+    base_version:int|None=Field(default=None,ge=0)
 
 class WeightGroup(BaseModel):
     name:str=Field(min_length=1,max_length=80)
@@ -82,6 +85,34 @@ def groups(con):
 def ensure_active_group(con,code,fail):
     row=con.execute('SELECT body FROM settings WHERE key=?',('weight-group:'+code,)).fetchone()
     if row and not json.loads(row['body'])['active']:fail('该砝码组已停用，请选择启用的砝码组')
+
+
+def missing_masses(rules,masses):
+    from backend.domain import grams
+    available={grams(value,'g') for value in masses}
+    return sorted({grams(rule['nominal'],'g') for rule in rules}-available)
+
+
+def require_group(con,code,rules,fail):
+    ensure_active_group(con,code,fail)
+    group=next((g for g in groups(con) if g['code']==code),None)
+    if not group:fail('请先维护并启用对应砝码组')
+    missing=missing_masses(rules,group['masses'])
+    if missing:fail('砝码组 '+code+' 缺少方案要求的砝码：'+', '.join(f'{mass:g} g' for mass in missing))
+    return group
+
+
+def group_version_key(code,version):
+    return f'weight-group-history:{code.encode().hex()}:{version}'
+
+
+def assigned_group(con,balance,fail):
+    group=require_group(con,balance['weight_group'],balance['rules'],fail)
+    version=balance.get('weight_group_version')
+    if version is None or version==group['version']:return group
+    row=con.execute('SELECT body FROM settings WHERE key=?',(group_version_key(group['code'],version),)).fetchone()
+    if not row:fail('关联的砝码组版本不可用，请重新关联校验方案',409)
+    return json.loads(row['body'])
 
 def template_by_id(con,code,kind,fail):
     row=con.execute('SELECT body FROM settings WHERE key=?',('template:'+code,)).fetchone()
@@ -128,7 +159,19 @@ def install_catalog(app,current,roles,fail):
         with connect() as con:
             con.execute('BEGIN IMMEDIATE')
             old=next((x for x in groups(con) if x['code']==code),{})
+            if body.active:
+                from backend.calibration import plans
+                balances=[json.loads(row['body']) for row in con.execute('SELECT body FROM balances')]
+                affected=[]
+                for label,items in (('天平',balances),('方案',plans(con))):
+                    for item in items:
+                        if item['active'] and item.get('weight_group')==code:
+                            missing=missing_masses(item['rules'],body.masses)
+                            if missing:affected.append(label+' '+item['code']+'（'+', '.join(f'{mass:g} g' for mass in missing)+'）')
+                if affected:fail('在用天平或方案需要这些砝码。请先更新相应方案：'+'、'.join(affected),409)
             out=dict(body.model_dump(),version=old.get('version',0)+1)
+            if old:
+                con.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',(group_version_key(code,old['version']),json.dumps(old,ensure_ascii=False)))
             con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('weight-group:'+code,json.dumps(out,ensure_ascii=False)))
             audit(con,u,'维护砝码组',code,{'before':old,'after':out})
         return dict(out,code=code)
@@ -140,7 +183,7 @@ def install_catalog(app,current,roles,fail):
             return entries(con,'template:')
 
     @app.put('/api/templates/{code}')
-    def publish_template(code:str,body:ReportTemplate,u=Depends(current)):
+    def publish_template(code:str,body:PublishTemplate,u=Depends(current)):
         roles(u,'admin','reviewer')
         import re
         if not re.fullmatch('[A-Za-z0-9_-]{2,40}',code):fail('模板编号须为2～40位字母、数字、下划线或短横线')
@@ -151,7 +194,10 @@ def install_catalog(app,current,roles,fail):
                 if body.kind!='daily' or not body.active:fail('默认日常模板须为启用的单日校验模板')
             row=con.execute('SELECT body FROM settings WHERE key=?',('template:'+code,)).fetchone()
             old=json.loads(row['body']) if row else {}
-            out=dict(with_layout(body.model_dump()),version=old.get('version',0)+1)
+            old_version=old.get('version',0)
+            if (row and body.base_version!=old_version) or (not row and body.base_version not in (None,0)):
+                fail('模板已被保存或更新。当前草稿已保留，请打开新版比对后重试。',409)
+            out=dict(with_layout(body.model_dump(exclude={'base_version'})),version=old_version+1)
             con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template:'+code,json.dumps(out,ensure_ascii=False)))
             audit(con,u,'发布报告模板',code,{'before':old,'after':out})
         return dict(out,code=code)

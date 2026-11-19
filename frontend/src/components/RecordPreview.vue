@@ -22,7 +22,7 @@ const count = computed(() => props.record.readings.filter((r) => r.confirmed).le
     <div class="panel-body">
       <dl class="record-facts">
         <dt>记录编号</dt>
-        <dd>{{ record.record_no || record.id }}</dd>
+        <dd>{{ record.record_no || '临时视频' }}</dd>
         <dt>检验人员</dt>
         <dd>{{ record.operator_name }} / {{ record.operator_current_code || record.operator }}</dd>
         <dt>天平唯一号</dt>

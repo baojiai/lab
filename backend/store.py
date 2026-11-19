@@ -95,7 +95,8 @@ def init():
                 save(con,r)
 
 def save(con, record):
-    con.execute('INSERT INTO record_numbers(record_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM record_numbers WHERE record_id=?)',(record['id'],record['id']))
+    if not record.get('identity_pending'):
+        con.execute('INSERT INTO record_numbers(record_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM record_numbers WHERE record_id=?)',(record['id'],record['id']))
     record['conclusion'] = __import__('backend.domain',fromlist=['assess']).assess(record)
     con.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(record['id'],json.dumps(record,ensure_ascii=False)))
 

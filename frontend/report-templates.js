@@ -1,9 +1,8 @@
-import {rememberTemplateChoice} from './report-template-choice.js';
 import {mountGrid} from './table-grid.js';
-const headings={weighing:'砝码 / 次数',limits:'限度 g',value:'测量示值',grams:'换算 g',time:'测量时间',result:'判定'};
+const headings={weighing:'砝码 / 次数',limits:'限度 g',value:'测量示值',grams:'换算 g',result:'判定'};
 const kinds={daily:'单日校验报告',range:'日期范围统计',inventory:'天平清单'};
 export async function templateEditor(code,ui){
- const {$,api,head,esc,navigate,back,toast,templateScope}=ui;
+ const {$,api,head,esc,back,toast}=ui;
  const content=$('#content');content.innerHTML=head('报告模板','')+'<div class="panel panel-body" role="status">正在读取模板…</div>';
  const templates=await api('/templates');if($('#content')!==content)return;
  const existing=templates.find(t=>t.code===code);
@@ -30,5 +29,14 @@ export async function templateEditor(code,ui){
  $('#template-editor-form').addEventListener('input',()=>schedulePreview());
  $('#template-editor-form').addEventListener('change',event=>{if(event.target.matches('[name=kind],[data-template-column]')){draft=collect();draft.layout=null;grid=null;draft.columns=Object.keys(headings);design()}schedulePreview(100)});
  $('#refresh-template-preview').onclick=preview;$('#cancel-template-edit').onclick=leave;$('#close-template-editor').onclick=leave;
- $('#template-editor-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('#template-editor-error').textContent='';draft=collect();try{if(!existing&&templates.some(t=>t.code===draft.code))throw Error('模板编号已存在，请使用其他编号');await api('/templates/'+encodeURIComponent(draft.code),'PUT',draft);if(draft.active)rememberTemplateChoice(templateScope,draft.kind,draft.code);toast('模板已保存');leave()}catch(error){$('#template-editor-error').textContent=error.message}finally{button.disabled=false}};
+ $('#template-editor-form').onsubmit=async event=>{
+  event.preventDefault();const button=event.submitter,notice=$('#template-editor-error');button.disabled=true;notice.textContent='';draft=collect();
+  try{await api('/templates/'+encodeURIComponent(draft.code),'PUT',{...draft,base_version:existing?.version??0});toast('模板已保存');leave()}
+  catch(error){
+   notice.textContent=error.message;
+   if(error.status===409){
+    const link=document.createElement('a');link.href='#/template-editor/'+encodeURIComponent(draft.code);link.target='_blank';link.rel='noopener';link.textContent='在新窗口打开已发布版本';notice.append(' ',link);
+   }
+  }finally{button.disabled=false}
+ };
 }

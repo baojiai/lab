@@ -27,7 +27,8 @@ export function userEditor(user, ui) {
       body.active = fd.has('active');
       if (!body.password) delete body.password;
       if (!body.active && !confirm('确认停用该人员？')) throw Error('已取消停用');
-      await api('/users/' + encodeURIComponent(body.code), 'PUT', body);
+      if (user) await api('/users/' + encodeURIComponent(user.code), 'PATCH', body);
+      else await api('/users', 'POST', body);
       await navigate('people');
     }
   );

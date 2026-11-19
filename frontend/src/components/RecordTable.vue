@@ -27,7 +27,7 @@ const parts = (t) => minuteTime(t).split(' '),
         <tr v-for="r in rows" :key="r.id" :class="{ 'selected-record': selected === r.id }">
           <td>
             <button class="record-link" :data-open="r.id" @click="navigate('detail', r.id)">
-              {{ r.record_no || r.id }}
+              {{ r.record_no || '临时视频' }}
             </button>
           </td>
           <td>

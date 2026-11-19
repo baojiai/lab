@@ -26,6 +26,24 @@ def login(client,code):
     assert client.post('/api/login',json={'code':code,'password':'TestPassword123!'}).status_code==200
 
 
+def test_create_personnel_rejects_duplicate_codes_without_updating_the_account():
+    account={'code':'STAFF001','name':'测试人员','role':'operator','active':True,'password':'OriginalTestPassword123!'}
+    with TestClient(app) as c:
+        login(c,'admin')
+        assert c.post('/api/users',json=account).status_code==201
+        replacement=dict(account,name='重复账号',role='reviewer',active=False,password='ReplacementTestPassword123!')
+        for code in (account['code'],account['code'].lower()):
+            response=c.post('/api/users',json=dict(replacement,code=code))
+            assert response.status_code==409
+            assert '编号已存在' in response.json()['detail']
+        assert c.put('/api/users/STAFF001',json=replacement).status_code==405
+        users=[u for u in c.get('/api/users').json() if u['code'].upper()==account['code']]
+        assert len(users)==1
+        assert (users[0]['name'],users[0]['role'],users[0]['active'])==(account['name'],'operator',1)
+        assert c.post('/api/login',json={'code':account['code'],'password':replacement['password']}).status_code==401
+        assert c.post('/api/login',json={'code':account['code'],'password':account['password']}).status_code==200
+
+
 def test_frontend_release_is_served_without_a_node_development_server():
     import re
     with TestClient(app) as c:
@@ -51,6 +69,11 @@ def test_operator_can_register_balance_and_use_it_without_overwriting():
         body.update(code='  zz009  ',unique='DZTP-NEW-009',weight_group='FM009')
         invalid=copy.deepcopy(body);invalid['rules'][0]['lower']='999'
         assert c.post('/api/balances',json=invalid).status_code==400
+        assert c.post('/api/balances',json=body).status_code==400
+        login(c,'QY001')
+        group={'name':'登记测试砝码组','masses':[rule['nominal'] for rule in body['rules']]}
+        assert c.put('/api/weight-groups/FM009',json=group).status_code==200
+        login(c,'JY001')
         res=c.post('/api/balances',json=body)
         assert res.status_code==201,res.text
         created=res.json();assert created['code']=='ZZ009'
@@ -189,11 +212,67 @@ def test_identity_and_evidence_guards():
         login(c,'JY001'); b=c.get('/api/balances').json()[0]
         r=make_record(b,'mismatch');r['identity_status']='mismatch'
         with connect() as con:save(con,r)
-        assert c.post('/api/records/mismatch/submit').status_code==400
+        assert c.post('/api/records/mismatch/submit').status_code==409
         login(c,'JY002')
         assert c.post('/api/records/mismatch/submit').status_code==403
         assert c.post('/api/logout').status_code==200
         assert c.get('/api/me').status_code==401
+
+
+def test_confirmed_video_mismatch_removes_provisional_upload(monkeypatch):
+    import cv2
+    import numpy as np
+    from backend import main,vision
+    from backend.identity import REJECTED_UPLOAD
+    path=DATA/'identity-gate-input.mp4'
+    writer=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'mp4v'),4,(320,240))
+    assert writer.isOpened()
+    for _ in range(16):writer.write(np.full((240,320,3),220,dtype=np.uint8))
+    writer.release()
+    box=[[0,0],[160,0],[160,80],[0,80]]
+    monkeypatch.setattr(vision,'ocr',lambda image:[{'text':'JY002','confidence':.99,'box':box}])
+    monkeypatch.setattr(main,'yolo_available',lambda:False)
+    monkeypatch.setattr(main,'speech_available',lambda:False)
+    with TestClient(app) as c:
+        login(c,'JY001')
+        upload=c.post('/api/records',data={'balance':'TP001'},files={'file':('mismatch.mp4',path.read_bytes(),'video/mp4')})
+        assert upload.status_code==200
+        ident=upload.json()['id'];record_url='/api/records/'+ident
+        assert c.get(record_url).status_code==409
+        assert c.post(record_url+'/submit').status_code==409
+        assert not (DATA/'videos'/f'{ident}.mp4').exists()
+        assert all(row['id']!=ident for row in c.get('/api/records').json())
+        with connect() as con:
+            assert not con.execute('SELECT 1 FROM record_numbers WHERE record_id=?',(ident,)).fetchone()
+            assert [x['action'] for x in con.execute('SELECT action FROM audit WHERE target=?',(ident,))]==[REJECTED_UPLOAD]
+        login(c,'QY001')
+        assert c.get(record_url).status_code==404
+
+
+def test_reviewer_only_resolves_uncertain_identity_and_cannot_override_known_conflict(monkeypatch):
+    from backend import main
+    monkeypatch.setattr(main,'frame_at',lambda *args: object())
+    with TestClient(app) as c:
+        login(c,'JY001'); balance=c.get('/api/balances').json()[0]
+        unknown=make_record(balance,'identity-awaiting-review')
+        unknown.update(identity_status='unknown',identity_pending=True,balance_verified=False,status='identity_pending')
+        conflict=make_record(balance,'legacy-contradictory-identity')
+        conflict.update(detected_operator='JY002',status='pending')
+        with connect() as con:save(con,unknown);save(con,conflict)
+        body={'person':'JY001','balance':balance['code'],'timestamp':1,'reason':'复核视频中的编号证据'}
+        assert c.get('/api/records/identity-awaiting-review').json()['record_no'] is None
+        assert c.post('/api/records/identity-awaiting-review/identity',json=body).status_code==403
+        login(c,'QY001')
+        resolved=c.post('/api/records/identity-awaiting-review/identity',json=body)
+        assert resolved.status_code==200 and resolved.json()['identity_confirmation']['source']=='reviewer'
+        assert c.get('/api/records/identity-awaiting-review').json()['record_no'].startswith('JL-')
+        url='/api/records/legacy-contradictory-identity'
+        token=c.get(url).json()['review_token']
+        review={'action':'confirm','conclusion':'校验有效','opinion':'复核样本','review_token':token}
+        assert c.post(url+'/review',json=review).status_code==409
+        conflict.update(status='reviewed',review={'name':'齐一','at':'2026-11-18T09:00','signature':None})
+        with connect() as con:save(con,conflict)
+        assert c.get('/api/reports?record_id='+conflict['id']).status_code==409
 
 def test_real_mp4_upload_and_seek(monkeypatch):
     import cv2
@@ -694,7 +773,7 @@ def test_catalog_templates_preview_and_historical_snapshots():
         r=uploaded.json();assert r['template']['title']=='模板第一版' and r['weight_group_snapshot']['name']=='测试整盒'
         assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==403
         login(c,'admin');body['title']='模板第二版';body['active']=False
-        assert c.put('/api/templates/audit-template',json=body).json()['version']==2
+        assert c.put('/api/templates/audit-template',json=dict(body,base_version=1)).json()['version']==2
         group['active']=False
         assert c.put('/api/weight-groups/AUDIT-GROUP',json=group).status_code==200
         assert c.get('/api/records/'+r['id']).json()['template']['title']=='模板第一版'
@@ -716,7 +795,9 @@ def test_record_numbers_are_stable_after_save_and_migration():
         assert c.get('/api/records/stable-number').json()['record_no']==first
         listing=c.get('/api/records?paginated=true&limit=200').json()['items']
         assert next(x for x in listing if x['id']=='stable-number')['record_no']==first
-        assert len({x['record_no'] for x in listing})==len(listing)
+        numbers=[x['record_no'] for x in listing if x['record_no']]
+        assert len(set(numbers))==len(numbers)
+        assert all(x.get('identity_pending') for x in listing if x['record_no'] is None)
 
 
 def free_layout():
@@ -831,7 +912,7 @@ def test_daily_export_preview_and_zip_use_selected_current_template_without_rewr
         audit=c.get('/api/audit').json()
         row=next(row for row in audit if row['action']=='导出PDF' and json.loads(row['detail']).get('balance')==b['code'])
         assert json.loads(row['detail'])['template']['version']==saved['version']
-        assert c.put('/api/templates/current-export-grid',json={**body,'title':'下一版模板'}).status_code==200
+        assert c.put('/api/templates/current-export-grid',json={**body,'title':'下一版模板','base_version':saved['version']}).status_code==200
         for extra in ({'preview':True},{'render_preview':True},{}):assert c.get('/api/reports',params={**params,**extra}).status_code==409
         with connect() as con:
             for ident,raw in originals.items():assert con.execute('SELECT body FROM records WHERE id=?',(ident,)).fetchone()[0]==raw
@@ -843,11 +924,13 @@ def test_unified_default_template_and_actual_image_preview():
     with TestClient(app) as c:
         login(c,'QY001')
         default=next(t for t in c.get('/api/templates').json() if t['code']=='default-daily')
-        body={**default,'title':'默认模板可修改','column_titles':{'value':'实际测量示值'},'signature_label':'签名：'}
+        body={**default,'title':'默认模板可修改','column_titles':{'value':'实际测量示值'},'signature_label':'签名：','base_version':default['version']}
         body=copy.deepcopy(body)
         next(cell for cell in body['layout']['cells'] if cell['text']=='测量示值')['text']='实际测量示值'
         result=c.put('/api/templates/default-daily',json=body)
         assert result.status_code==200 and result.json()['version']==default['version']+1
+        stale=c.put('/api/templates/default-daily',json={**body,'title':'旧窗口内容'})
+        assert stale.status_code==409
         assert c.get('/api/template').json()['title']=='默认模板可修改'
         preview=c.post('/api/template-preview?format=images',json=body)
         assert preview.status_code==200,preview.text
@@ -857,6 +940,7 @@ def test_unified_default_template_and_actual_image_preview():
         pdf=c.post('/api/template-preview',json=body)
         text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.content)).pages)
         assert '实际测量示值' in text and '签名：' in text and 'JL-预览' in text
+        assert '测量时间' not in text and '校验时间' in text
         assert len(PdfReader(io.BytesIO(pdf.content)).pages)==len(preview.json()['pages'])
         assert c.put('/api/templates/default-daily',json={**body,'kind':'range'}).status_code==400
 
@@ -873,7 +957,8 @@ def test_legacy_current_template_is_migrated_once_and_matches_preview_and_export
             save(con,r);raw=con.execute('SELECT body FROM records WHERE id=?',(r['id'],)).fetchone()[0]
         init();init()
         current=next(t for t in c.get('/api/templates').json() if t['code']=='legacy-layout')
-        assert current['version']==9 and current['layout']['cols']==4
+        assert current['version']==9 and current['layout']['cols']==3
+        assert not any('_time}}' in cell['text'] and 'reading_' in cell['text'] for cell in current['layout']['cells'])
         assert any(cell['text']=='客户自定表头' for cell in current['layout']['cells'])
         preview=c.post('/api/template-preview?format=images',json=current).json()
         assert preview['sample']['template']['layout']==current['layout']
@@ -1014,7 +1099,7 @@ def test_reviewer_audit_only_contains_reviewer_review_and_export_work():
         assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告'} for row in rows)
         assert len(rows)<=500
         login(c,'admin');admin_rows=c.get('/api/audit').json()
-        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改'} for row in admin_rows)
+        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改','拒绝身份不一致视频'} for row in admin_rows)
         with connect() as con:assert con.execute("SELECT COUNT(*) FROM audit WHERE target='reviewer-audit-noise'").fetchone()[0]==501
         login(c,'JY001');assert c.get('/api/audit').status_code==403
 
@@ -1030,7 +1115,8 @@ def test_admin_audit_exposes_only_process_milestones_and_truthful_results():
         milestones=[row for row in rows if row['target']=='admin-workflow-log']
         assert len(milestones)==5
         assert all('detail' not in row for row in rows)
-        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改'} for row in rows)
+        assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改','拒绝身份不一致视频'} for row in rows)
+        assert all(row['record_no'] is None and row['record_links']==[] for row in rows if row['action']=='拒绝身份不一致视频')
         assert any('检验人员李一 JY001 提交复核' in row['summary'] and row['record_no'].startswith('JL-') for row in milestones)
         assert any('复核通过' in row['summary'] for row in milestones if row['conclusion']=='校验有效')
         assert all('复核通过' not in row['summary'] for row in milestones if row['conclusion'] in ('天平异常','过程无效'))
@@ -1108,13 +1194,15 @@ def test_plan_assignment_versions_and_equipment_edit_keep_record_snapshots(monke
         assert assigned.status_code==200 and assigned.json()['plan_version']==1
         b=assigned.json();r=make_record(b,'plan-snapshot')
         with connect() as con:save(con,r)
-        plan['rules'][0]['upper']='200.2000'
+        too_wide=copy.deepcopy(plan);too_wide['rules'][0]['upper']='200.2000'
+        assert c.put('/api/calibration-plans/PLAN-A',json=too_wide).status_code==422
+        plan['rules'][0]['upper']='200.0900'
         assert c.put('/api/calibration-plans/PLAN-A',json=plan).json()['version']==2
         master=next(x for x in c.get('/api/balances').json() if x['code']=='BASIC04')
-        assert master['plan_version']==1 and master['rules'][0]['upper']!='200.2000'
+        assert master['plan_version']==1 and master['rules'][0]['upper']!='200.0900'
         assert c.put('/api/balances/BASIC04/plan',json={'plan_id':'PLAN-A'}).json()['plan_version']==2
         snapshot=c.get('/api/records/plan-snapshot').json()['balance']
-        assert snapshot['plan_version']==1 and snapshot['rules'][0]['upper']!='200.2000'
+        assert snapshot['plan_version']==1 and snapshot['rules'][0]['upper']!='200.0900'
         master=next(x for x in c.get('/api/balances').json() if x['code']=='BASIC04');master['notes']='仅更新设备备注'
         edited=c.put('/api/balances/BASIC04',json=master).json()
         assert edited['rules']==master['rules'] and edited['plan_version']==2
@@ -1127,6 +1215,31 @@ def test_plan_assignment_versions_and_equipment_edit_keep_record_snapshots(monke
         assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==400
         login(c,'JY001')
         assert c.put('/api/balances/BASIC01/plan',json={'plan_id':'PLAN-A'}).status_code==403
+
+
+def test_weight_group_edits_protect_required_masses_and_keep_the_bound_version():
+    from backend.main import upload_configuration
+    from backend.store import init
+    with TestClient(app) as c:
+        login(c,'QY001')
+        baseline=next(b for b in c.get('/api/balances').json() if b['code']=='TP001')
+        path='/api/weight-groups/PPT-GROUP'
+        group={'name':'验收砝码组','masses':['200','50','10']}
+        assert c.put(path,json=group).json()['version']==1
+        plan={'name':'PPT 单量程方案','weight_group':'PPT-GROUP','rules':baseline['rules']}
+        assert c.put('/api/calibration-plans/PPT-PLAN',json=plan).json()['weight_group_version']==1
+        equipment=dict(code='PPT-BAL',unique='PPT-ASSET',brand='测试',model='示例',department='实验室',maximum='220',division='0.1',plan_id='PPT-PLAN')
+        assert c.post('/api/balances',json=equipment).json()['weight_group_version']==1
+        conflict=c.put(path,json=dict(group,masses=['200','50']))
+        assert conflict.status_code==409 and 'PPT-BAL' in conflict.json()['detail'] and '10 g' in conflict.json()['detail']
+        assert c.put(path,json=dict(group,name='只修改砝码组名称')).json()['version']==2
+        init()
+        with connect() as con:
+            snapshot,group_snapshot=upload_configuration(con,'PPT-BAL',True)
+            assert snapshot['weight_group_version']==1 and group_snapshot['name']=='验收砝码组'
+        assert c.put('/api/calibration-plans/PPT-PLAN',json=plan).json()['weight_group_version']==2
+        linked=c.put('/api/balances/PPT-BAL/plan',json={'plan_id':'PPT-PLAN'}).json()
+        assert linked['plan_version']==2 and linked['weight_group_version']==2
 
 
 def test_existing_plan_is_materialized_before_self_assignment():

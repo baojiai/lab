@@ -22,14 +22,18 @@ from backend.domain import grams, assess, assessment_issues, reading_status, sta
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.stability_review import review_stability
 from backend.speech import available as speech_available, transcribe_record, subtitles
-from backend.identity import scan_record_cards
+from backend.identity import (scan_record_cards, identity_conflict, identity_eligible, settle_identity,
+                              cleanup_rejected_upload, REJECTED_UPLOAD, REJECTION_MESSAGE)
 from backend.acceptance import auto_accept_readings
 from backend.calibration import Rule, CalibrationPlan, validate_rules, configured, plans, load_plan, freeze_plan, attach_plan, require_configured
-from backend.catalog import install_catalog, template_by_id, ensure_active_group, groups, ensure_default_template, DEFAULT_DAILY
+from backend.catalog import install_catalog, template_by_id, require_group, assigned_group, ensure_default_template, DEFAULT_DAILY
 
 @asynccontextmanager
 async def lifespan(app):
     init()
+    with connect() as con:
+        rejected=con.execute('SELECT target FROM audit WHERE action=? AND NOT EXISTS (SELECT 1 FROM records WHERE id=audit.target)',(REJECTED_UPLOAD,)).fetchall()
+    for row in rejected:cleanup_rejected_upload(row['target'])
     import threading
     from backend.backup import start_scheduler
     stop=threading.Event()
@@ -84,16 +88,21 @@ def roles(user, *allowed):
 
 def record(con, ident, user):
     r=get_record(con,ident)
-    if not r: fail('记录不存在',404)
+    if not r:
+        rejection=con.execute('SELECT actor FROM audit WHERE target=? AND action=?',(ident,REJECTED_UPLOAD)).fetchone()
+        if rejection and canonical_code(rejection['actor'],con)==user['code']:
+            fail(REJECTION_MESSAGE,409)
+        fail('记录不存在',404)
     if user['role']=='operator' and canonical_code(r['operator'],con)!=user['code']:
         fail('仅可访问本人上传的校验记录',403)
     return r
 
-def editable(r,u):
+def editable(r,u,con):
     roles(u,'operator')
     if canonical_code(r['operator'])!=u['code']: fail('只能修改本人上传的记录',403)
     if r['status']=='reviewed':fail('记录已复核确认，不能修改',409)
-    if r['status'] not in ('confirming','returned','failed','pending'): fail('当前记录正在处理中，暂不可修改',409)
+    if identity_conflict(r,con):fail(REJECTION_MESSAGE,409)
+    if r['status'] not in ('confirming','returned','failed','pending','identity_pending'): fail('当前记录正在处理中，暂不可修改',409)
     if r.get('stability_review',{}).get('status')=='running':fail('正在复查稳定取点，请等待完成后修改',409)
 
 
@@ -207,6 +216,7 @@ class Balance(BaseModel):
     stability_indicator:Literal['circle_absent','unit_visible']='circle_absent'
     active:bool=True
     weight_group:str=''
+    weight_group_version:int|None=Field(default=None,ge=0)
     correction:str='手动触发'
     rules:list[Rule]=Field(default_factory=list,max_length=3)
 
@@ -271,9 +281,9 @@ def save_calibration_plan(code:str,body:CalibrationPlan,u=Depends(current)):
     if not re.fullmatch(r'[A-Za-z0-9_-]{2,40}',code):fail('方案编号须为2～40位字母、数字、下划线或短横线')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
-        if not any(g['code']==body.weight_group and g['active'] for g in groups(con)):fail('请先维护并启用对应砝码组')
+        group=require_group(con,body.weight_group,[rule.model_dump() for rule in body.rules],fail)
         old=next((p for p in plans(con) if p['code']==code),{})
-        out=dict(body.model_dump(),version=old.get('version',0)+1)
+        out=dict(body.model_dump(),version=old.get('version',0)+1,weight_group_version=group['version'])
         con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('plan:'+code,json.dumps(out,ensure_ascii=False)))
         audit(con,u,'发布校验方案',code,{'before':old,'after':out})
     return dict(out,code=code)
@@ -289,8 +299,10 @@ def assign_calibration_plan(code:str,body:PlanAssignment,u=Depends(current)):
         row=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
         if not row:fail('天平不存在',404)
         before=json.loads(row['body']);plan=load_plan(con,body.plan_id,fail)
-        ensure_active_group(con,plan['weight_group'],fail)
+        group=require_group(con,plan['weight_group'],plan['rules'],fail)
+        if plan.get('weight_group_version') is None:plan=dict(plan,weight_group_version=group['version'])
         out=attach_plan(before,plan,fail)
+        assigned_group(con,out,fail)
         freeze_plan(con,plan)
         con.execute('UPDATE balances SET body=? WHERE code=?',(json.dumps(out,ensure_ascii=False),code))
         audit(con,u,'关联天平校验方案',code,{'before':before,'after':out})
@@ -301,11 +313,17 @@ def balance_create(body:Balance,u=Depends(current)):
     roles(u,'operator','admin','reviewer')
     validate_balance_rules(body)
     with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
         if body.plan_id:
             plan=load_plan(con,body.plan_id,fail)
-            ensure_active_group(con,plan['weight_group'],fail)
+            group=require_group(con,plan['weight_group'],plan['rules'],fail)
+            if plan.get('weight_group_version') is None:plan=dict(plan,weight_group_version=group['version'])
             body=Balance(**attach_plan(body.model_dump(),plan,fail))
+            assigned_group(con,body.model_dump(),fail)
             freeze_plan(con,plan)
+        elif body.rules:
+            group=require_group(con,body.weight_group,[rule.model_dump() for rule in body.rules],fail)
+            body=body.model_copy(update={'weight_group_version':group['version']})
         inserted=con.execute('INSERT INTO balances VALUES(?,?) ON CONFLICT(code) DO NOTHING',(body.code,body.model_dump_json()))
         if not inserted.rowcount: fail('该天平编号已录入，请使用已有天平；如需修改资料请联系管理员或复核人员',409)
         audit(con,u,'录入新天平',body.code,body.model_dump())
@@ -317,9 +335,21 @@ def balance_save(code:str,body:Balance,u=Depends(current)):
     if code!=body.code: fail('编号不一致')
     validate_balance_rules(body)
     with connect() as con:
-        old=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
-        if old and json.loads(old['body'])['dual']!=body.dual:
-            body=Balance(**dict(body.model_dump(),rules=[],weight_group='',plan_id='',plan_version=0))
+        con.execute('BEGIN IMMEDIATE')
+        row=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
+        old=json.loads(row['body']) if row else None
+        if not old:fail('天平不存在',404)
+        if old['dual']!=body.dual:
+            body=Balance(**dict(body.model_dump(),rules=[],weight_group='',weight_group_version=None,plan_id='',plan_version=0))
+        elif old.get('plan_id'):
+            frozen={key:old.get(key) for key in ('plan_id','plan_version','rules','weight_group','weight_group_version','stability_indicator')}
+            frozen['stability_indicator']=frozen['stability_indicator'] or 'circle_absent'
+            body=Balance(**(body.model_dump()|frozen))
+        elif body.plan_id:
+            fail('请通过关联校验方案更新天平方案',409)
+        elif body.rules and body.active:
+            group=require_group(con,body.weight_group,[rule.model_dump() for rule in body.rules],fail)
+            body=body.model_copy(update={'weight_group_version':group['version']})
         con.execute('INSERT OR REPLACE INTO balances VALUES(?,?)',(code,body.model_dump_json()))
         audit(con,u,'维护天平基本资料',code,body.model_dump())
     return body
@@ -337,19 +367,35 @@ class UserInput(BaseModel):
     active:bool=True
     password:str|None=Field(default=None,min_length=10,max_length=128)
 
-@app.put('/api/users/{code}')
-def user_save(code:str,body:UserInput,u=Depends(current)):
+class NewUser(UserInput):
+    password:str=Field(min_length=10,max_length=128)
+
+@app.post('/api/users',status_code=201)
+def create_user(body:NewUser,u=Depends(current)):
+    roles(u,'admin')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        if con.execute('SELECT 1 FROM user_code_aliases WHERE old_code=?',(body.code,)).fetchone():
+            fail('该人员编号为已更正的历史编号，不能重新使用',409)
+        if con.execute('SELECT 1 FROM users WHERE code=? COLLATE NOCASE',(body.code,)).fetchone():
+            fail('该人员编号已存在，大小写不同仍视为同一编号',409)
+        con.execute('INSERT INTO users VALUES(?,?,?,?,?,?)',(
+            body.code,body.name,body.role,int(body.active),password_hash(body.password),None))
+        audit(con,u,'维护人员',body.code,{'role':body.role,'active':body.active})
+    return {'ok':True}
+
+@app.patch('/api/users/{code}')
+def update_user(code:str,body:UserInput,u=Depends(current)):
     roles(u,'admin')
     if code!=body.code: fail('账号不一致')
     if code==u['code'] and (not body.active or body.role!='admin'): fail('不能停用或降低自身管理员权限')
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
-        if con.execute('SELECT 1 FROM user_code_aliases WHERE old_code=?',(body.code,)).fetchone():fail('该人员编号为已更正的历史编号，不能重新使用',409)
-        duplicate=con.execute('SELECT code FROM users WHERE code=? COLLATE NOCASE',(code,)).fetchone()
-        if duplicate and duplicate['code']!=code:fail('该人员编号已存在，大小写不同仍视为同一编号',409)
-        old=con.execute('SELECT * FROM users WHERE code=?',(code,)).fetchone()
-        if not old and not body.password: fail('新账号需设置至少10位初始密码')
-        con.execute('INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?)',(code,body.name,body.role,int(body.active),password_hash(body.password) if body.password else old['password'],old['signature'] if old else None))
+        old=con.execute('SELECT password FROM users WHERE code=?',(code,)).fetchone()
+        if not old: fail('人员账号不存在',404)
+        password=password_hash(body.password) if body.password else old['password']
+        con.execute('UPDATE users SET name=?,role=?,active=?,password=? WHERE code=?',(
+            body.name,body.role,int(body.active),password,code))
         con.execute('DELETE FROM sessions WHERE code=?',(code,))
         audit(con,u,'维护人员',code,{'role':body.role,'active':body.active})
     return {'ok':True}
@@ -402,7 +448,11 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
         from backend.numbering import record_number
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
         query=f'SELECT {expression} AS body,{video_time} AS calibration_time,(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'+where+' ORDER BY rowid DESC'
-        rows=[json.loads(x['body'])|{'calibration_time':x['calibration_time'],'record_no':f'JL-{x["number"]:06d}' if x['number'] is not None else record_number(con,json.loads(x['body'])['id'])} for x in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else []))]
+        rows=[]
+        for row in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else [])):
+            item=json.loads(row['body'])
+            number=None if item.get('identity_pending') else (f'JL-{row["number"]:06d}' if row['number'] is not None else record_number(con,item['id']))
+            rows.append(item|{'calibration_time':row['calibration_time'],'record_no':number})
         aliases=dict(con.execute('SELECT old_code,code FROM user_code_aliases').fetchall())
         for r in rows:r['operator_current_code']=aliases.get(r['operator'],r['operator'])
     return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
@@ -413,7 +463,10 @@ def detail(ident:str,u=Depends(current)):
         r=record(con,ident,u)
         r['review_token']=record_review_token(r)
         from backend.numbering import record_number
-        r['record_no']=record_number(con,ident)
+        r['record_no']=None if r.get('identity_pending') else record_number(con,ident)
+        conflict=identity_conflict(r,con)
+        r['identity_review_required']=not conflict and not identity_eligible(r,con)
+        if conflict:r['identity_status']='mismatch'
         from backend.record_time import time_fields
         r.update(time_fields(r))
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
@@ -422,6 +475,18 @@ def detail(ident:str,u=Depends(current)):
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
 
+def upload_configuration(con,code,auto_analyze):
+    row=con.execute('SELECT body FROM balances WHERE code=?',(code,)).fetchone()
+    if not row:fail('天平不存在')
+    balance=json.loads(row['body'])
+    if not balance['active']:fail('天平已停用')
+    if auto_analyze:require_configured(balance,fail)
+    if balance.get('plan_id'):load_plan(con,balance['plan_id'],fail)
+    group=assigned_group(con,balance,fail) if configured(balance) else None
+    if group:balance['weight_group_version']=group['version']
+    return balance,group
+
+
 @app.post('/api/records')
 async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=Form(''),date_reason:str=Form(''),auto_analyze:bool=Form(True),template_id:str=Form(''),file:UploadFile=File(...),u=Depends(current)):
     roles(u,'operator')
@@ -429,15 +494,7 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
     if captured_at:
         try: datetime.fromisoformat(captured_at)
         except ValueError: fail('拍摄日期格式错误')
-    with connect() as con:
-        b=con.execute('SELECT body FROM balances WHERE code=?',(balance,)).fetchone()
-        if not b: fail('天平不存在')
-        b=json.loads(b['body'])
-        if not b['active']: fail('天平已停用')
-        if auto_analyze:require_configured(b,fail)
-        if b.get('plan_id'):load_plan(con,b['plan_id'],fail)
-        ensure_active_group(con,b['weight_group'],fail)
-        group=next((g for g in groups(con) if g['code']==b['weight_group']),None)
+    with connect() as con:upload_configuration(con,balance,auto_analyze)
     ident=secrets.token_hex(8); name=ident+'.mp4'; path=DATA/'videos'/name
     sha=hashlib.sha256(); size=0
     try:
@@ -453,27 +510,32 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
     except Exception:
         path.unlink(missing_ok=True)
         raise
-    with connect() as con:
-        template=template_by_id(con,template_id,'daily',fail) if template_id else ensure_default_template(con)
-    r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],balance=b,weight_group_snapshot=group,template=template,status='confirming',stage='视频已保存，请框选显示区域后开始分析',progress=0,roi=None,identity_status='unknown',balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
+    r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],status='identity_pending',stage='临时视频，待核对人员与天平编号',progress=0,roi=None,identity_status='unknown',identity_pending=True,balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
     jobs=[]
     if auto_analyze:
+        r['identity_ocr']={'status':'running','progress':0,'message':'核对视频中的人员与天平编号','started_at':now()}
+        jobs.append(scan_record_cards)
         if yolo_available():
             r.update(status='analyzing',stage='等待自动识别编号与称量',analyzed_at=now())
             jobs.append(analyze)
         else:
             r['stage']='自动定位不可用，请在汇总中框选显示区补做称量识别'
             r['ocr_warnings']=[r['stage']]
-            r['identity_ocr']={'status':'running','progress':0,'message':'等待自动识别编号','started_at':now()}
-            jobs.append(scan_record_cards)
         if speech_available():
             r['speech']={'status':'running','progress':0,'message':'等待自动识别语音','started_at':now()}
             jobs.append(transcribe_record)
         else:
             r['speech']={'status':'failed','progress':0,'message':'语音模型不可用，可在汇总中补录日期'}
-    with connect() as con:
-        r['date_confirmed']=bool(captured_at)
-        save(con,r); audit(con,u,'上传校验视频',ident,{'date':captured_at,'reason':date_reason,'sha256':r['sha256'],'auto_analyze':auto_analyze})
+    try:
+        with connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            b,group=upload_configuration(con,balance,auto_analyze)
+            template=template_by_id(con,template_id,'daily',fail) if template_id else ensure_default_template(con)
+            r.update(balance=b,weight_group_snapshot=group,template=template,date_confirmed=bool(captured_at))
+            save(con,r)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     for job in jobs:tasks.add_task(job,ident)
     return r
 
@@ -490,6 +552,7 @@ def current_balance_for_analysis(con,r):
     if not saved:fail('当前天平资料已不存在，请先核对天平清单',409)
     balance=json.loads(saved['body'])
     if not balance['active']:fail('当前天平已停用，请先核对天平清单',409)
+    if configured(balance):balance['weight_group_version']=assigned_group(con,balance,fail)['version']
     return balance
 
 class PreviewInput(BaseModel):
@@ -503,7 +566,7 @@ def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
     with connect() as con:
         r=record(con,ident,u)
         if body.refresh_balance:
-            editable(r,u)
+            editable(r,u,con)
             r['balance']=current_balance_for_analysis(con,r)
     if body.timestamp>=r['duration']:fail('时间超出视频范围')
     if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
@@ -513,7 +576,7 @@ def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
 def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(current)):
     validate_roi(body.roi)
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后开始示值分析')
         if r['readings'] and r.get('analyzed_at'): fail('已有分析结果，请新建记录以保留原始识别值',409)
@@ -524,7 +587,7 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
         if updated_balance!=r['balance']:
             audit(con,u,'重新分析时更新天平资料',ident,{'before':r['balance'],'after':updated_balance})
             r['balance']=updated_balance
-            r['weight_group_snapshot']=next((g for g in groups(con) if g['code']==updated_balance['weight_group']),None)
+            r['weight_group_snapshot']=assigned_group(con,updated_balance,fail)
         r.update(status='analyzing',roi=body.roi,progress=0,stage='等待识别',analyzed_at=now())
         save(con,r); audit(con,u,'开始分析',ident,body.model_dump())
     tasks.add_task(analyze,ident)
@@ -550,7 +613,7 @@ class EvidenceInput(BaseModel):
 @app.post('/api/records/{ident}/evidence')
 def evidence(ident:str,body:EvidenceInput,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         if body.timestamp>=r['duration']: fail('时间超出视频范围')
         image=frame_at(DATA/'videos'/r['video'],body.timestamp)
         cid=secrets.token_hex(6)
@@ -567,22 +630,38 @@ class IdentityInput(EvidenceInput):
 
 @app.post('/api/records/{ident}/identity')
 def identity(ident:str,body:IdentityInput,u=Depends(current)):
+    roles(u,'reviewer')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
+        if r['status'] not in ('confirming','identity_pending','failed','returned'): fail('当前记录状态不可核对身份',409)
+        if identity_conflict(r,con): fail(REJECTION_MESSAGE,409)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后核对')
         if body.timestamp>=r['duration']/2: fail('请定位视频前半段的编号卡片')
         frame_at(DATA/'videos'/r['video'],body.timestamp)
-        if not con.execute('SELECT 1 FROM users WHERE code=? AND role="operator"',(body.person,)).fetchone(): fail('人员编号不存在')
+        person=canonical_code(body.person.strip().upper(),con)
+        if not con.execute('SELECT 1 FROM users WHERE code=? AND role="operator" AND active=1',(person,)).fetchone(): fail('人员编号不存在或已停用')
         if body.balance!=r['balance']['code']: fail('视频天平编号与上传时所选不一致，请重新上传到正确天平')
+        if r.get('detected_balance') and r['detected_balance'] not in (r['balance']['code'],r['balance']['unique']):
+            fail('视频天平编号与上传时所选不一致，请重新上传到正确天平',409)
         old={'identity_status':r['identity_status'],'detected_operator':r.get('detected_operator')}
-        r.update(identity_status='verified' if body.person==canonical_code(r['operator'],con) else 'mismatch',balance_verified=True,identity_confirmation=body.model_dump())
-        save(con,r); audit(con,u,'依据视频核对编号',ident,{'before':old,'after':body.model_dump()})
-    return r
+        if person!=canonical_code(r['operator'],con):
+            r.update(identity_status='mismatch',detected_operator=person)
+            if not settle_identity(con,r,u['code']):
+                save(con,r); audit(con,u,REJECTED_UPLOAD,ident,{'detected_operator':person})
+                return {'rejected':True,'message':REJECTION_MESSAGE}
+        else:
+            confirmation=dict(body.model_dump(),person=person,source='reviewer',by=u['code'],at=now())
+            r.update(identity_status='verified',balance_verified=True,identity_confirmation=confirmation)
+            settle_identity(con,r)
+            save(con,r); audit(con,u,'依据视频核对编号',ident,{'before':old,'after':confirmation})
+            return r
+    cleanup_rejected_upload(ident)
+    return {'rejected':True,'message':REJECTION_MESSAGE}
 
 @app.post('/api/records/{ident}/identity-ocr')
 def start_identity_ocr(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片正在识别，请等待完成',409)
         if r.get('identity_ocr'):r.setdefault('identity_ocr_history',[]).append(r['identity_ocr'])
         r['identity_ocr']={'status':'running','progress':0,'message':'准备扫描视频前半段的人员与天平卡片','started_at':now()}
@@ -608,7 +687,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
     if val==0: fail('空载零值不能作为称量结果')
     if not body.evidence_confirmed: fail('请先播放证据并确认本次称量实际存在')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         require_configured(r['balance'],fail)
         if body.repeat>r['balance']['rules'][body.rule_index].get('repeats',3):fail('称量次数超过本记录规则要求')
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
@@ -661,7 +740,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
 @app.post('/api/records/{ident}/stability-review')
 def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
         if not r['readings'] or not (r.get('roi') or yolo_available()):fail('需要已有显示区域和称量候选才能复查稳定取点')
         r['stability_review']={'status':'running','progress':0,'message':'正在按天平规则复查连续稳定窗口'}
         save(con,r);audit(con,u,'开始复查稳定取点',ident)
@@ -671,7 +750,7 @@ def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
 @app.post('/api/records/{ident}/auto-verify')
 def verify_automatic_readings(ident:str,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
         result=auto_accept_readings(r)
         save(con,r);audit(con,u,'自动核验已有稳定示值',ident,result)
     return r
@@ -686,7 +765,7 @@ class Notes(BaseModel):
 @app.put('/api/records/{ident}/notes')
 def notes(ident:str,body:Notes,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
         r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
         if r['balance']['dual'] and body.range_confirmed is not None:
@@ -697,13 +776,13 @@ def notes(ident:str,body:Notes,u=Depends(current)):
 @app.post('/api/records/{ident}/submit')
 def submit(ident:str,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u)
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         require_configured(r['balance'],fail)
         if r.get('speech',{}).get('status')=='running': fail('语音仍在转写，请等待完成后提交')
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后提交')
         if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请在汇总中核对拍摄日期')
-        if r['identity_status']=='mismatch': fail('视频中的操作人员与当前登录人员不一致，不生成正式记录')
-        if r['identity_status']!='verified' or not r['balance_verified']: fail('请先完成开头人员和天平编号核对')
+        if identity_conflict(r,con): fail(REJECTION_MESSAGE,409)
+        if r.get('identity_pending') or not identity_eligible(r,con): fail('请先完成开头人员和天平编号核对')
         auto_accept_readings(r)
         r['status']='pending'; save(con,r); audit(con,u,'提交复核',ident,{'conclusion':r['conclusion']})
     return r
@@ -727,6 +806,7 @@ def review(ident:str,body:Review,u=Depends(current)):
             fail('记录内容已更新或页面版本过旧，请刷新并核对最新内容后再复核',409)
         if body.action=='return': r['status']='returned'
         else:
+            if r.get('identity_pending') or not identity_eligible(r,con): fail('身份核验未通过，不能确认复核',409)
             calculated=assess(r)
             if body.conclusion!=calculated: fail('最终结论须与证据完整性及逐次判定一致：'+calculated)
             if not u['signature']: fail('请由管理员绑定复核签名后再确认')
@@ -766,7 +846,7 @@ def health(u=Depends(current)):
 @app.post('/api/records/{ident}/speech')
 def start_speech(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
         if r.get('speech',{}).get('status')=='running':fail('语音正在识别，请等待完成',409)
         if not speech_available():fail('语音模型尚未准备好，请联系部署人员配置模型，或手动确认日期',503)
         if r.get('speech'):r.setdefault('speech_history',[]).append(r['speech'])
@@ -796,7 +876,7 @@ def confirm_date(ident:str,body:DateConfirmation,u=Depends(current)):
         if not 1900<=dt.year<=2099:fail('年份应在1900至2099之间')
     except ValueError:fail('请输入有效的拍摄日期')
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u)
+        con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
         if r.get('speech',{}).get('status')=='running':fail('语音仍在转写，请等待完成后确认日期')
         candidate=None
         if body.candidate_id:
@@ -816,6 +896,7 @@ DEFAULT_TEMPLATE={'title':'电子天平日常校验记录表','footer':'','versi
 class TemplateInput(BaseModel):
     title:str=Field(min_length=1,max_length=80)
     footer:str=Field(max_length=500)
+    base_version:int|None=Field(default=None,ge=0)
 
 @app.get('/api/template')
 def template_read(u=Depends(current)):
@@ -829,7 +910,8 @@ def template_save(body:TemplateInput,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
         old=ensure_default_template(con)
-        out={**old,**body.model_dump(),'version':old['version']+1}
+        if body.base_version!=old['version']:fail('模板已被更新，请打开新版后再保存',409)
+        out={**old,**body.model_dump(exclude={'base_version'}),'version':old['version']+1}
         con.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('template:'+DEFAULT_DAILY,json.dumps(out,ensure_ascii=False)))
         version=out['version']
         audit(con,u,'发布报告模板',str(version),out)
@@ -845,6 +927,8 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
         rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
         if record_id: rows=[r for r in rows if r['id']==record_id]
+        if record_id and rows and not identity_eligible(rows[0],con):fail('此记录的人员身份核验未通过，不能导出报告',409)
+        rows=[r for r in rows if not r.get('identity_pending') and identity_eligible(r,con)]
         for r in rows:r['record_no']=record_number(con,r['id'])
         bs=[json.loads(x['body']) for x in con.execute('SELECT body FROM balances')]
         if balance: bs=[b for b in bs if b['code']==balance]
@@ -874,6 +958,10 @@ def saved_report(filename:str,u=Depends(current)):
         number=report_number(con,filename)
         export=next((d for x in con.execute("SELECT detail FROM audit WHERE action='导出PDF'") if (d:=json.loads(x['detail'])).get('file')==filename),None)
         found=export is not None
+        if export:
+            linked=(get_record(con,ident) for ident in export.get('records',[]))
+            if any(r and not identity_eligible(r,con) for r in linked):
+                fail('报告关联的记录存在身份冲突，不能下载',409)
         if u['role']=='operator':
             if not export or not export.get('records'):fail('仅可下载本人记录对应的报告',403)
             for ident in export['records']:record(con,ident,u)

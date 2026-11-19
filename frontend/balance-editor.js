@@ -1,5 +1,14 @@
 export const hasPlan=b=>b.rules?.length===3&&!!b.weight_group;
 
+function pptLimits(text){
+ const parts=/^(\d+)(?:\.(\d+))?$/.exec(text.trim());
+ if(!parts)return null;
+ const fraction=parts[2]||'',value=BigInt(parts[1]+fraction),scale=fraction.length+4;
+ if(value===0n)return null;
+ const decimal=n=>{const digits=n.toString().padStart(scale+1,'0');return (digits.slice(0,-scale)+'.'+digits.slice(-scale)).replace(/\.?0+$/,'');};
+ return [decimal(value*9995n),decimal(value*10005n)];
+}
+
 export async function openBalanceBasics(b,options,ui){
  const {code='',onSaved}=options||{}, {api,formModal,field,esc,navigate}=ui;
  const base=b||{code,unique:'',brand:'',model:'',department:'',location:'',maximum:'',division:'',correction:'手动触发',dual:false,active:true,notes:'',rules:[],weight_group:'',plan_id:'',plan_version:0};
@@ -36,6 +45,24 @@ export async function renderPlans(ui){
    const out={name:fd.get('name'),dual:fd.has('dual'),weight_group:fd.get('weight_group'),stability_indicator:fd.get('stability_indicator'),active:fd.has('active'),rules:[0,1,2].map(i=>Object.fromEntries(['nominal','lower','upper','range','repeats'].map(k=>[k,k==='repeats'?Number(fd.get(i+'-'+k)):fd.get(i+'-'+k)])))};
    await api('/calibration-plans/'+encodeURIComponent(fd.get('code')),'PUT',out);await navigate('settings');
   },'发布方案');
+  const form=document.querySelector('#modal-form');
+  for(let index=0;index<3;index++){
+   const nominal=form.elements.namedItem(`${index}-nominal`);
+   const calculate=document.createElement('button');calculate.type='button';calculate.textContent='按 ±0.05% 计算上下限';
+   nominal.after(calculate);
+   calculate.onclick=()=>{
+    const limits=pptLimits(nominal.value);
+    if(!limits){nominal.setCustomValidity('请输入大于零的十进制标称质量');nominal.reportValidity();return;}
+    nominal.setCustomValidity('');
+    form.elements.namedItem(`${index}-lower`).value=limits[0];
+    form.elements.namedItem(`${index}-upper`).value=limits[1];
+    if(form.elements.namedItem('dual').checked){
+     const required={100:'120g量程',20:'41g量程',2:'41g量程'}[Number(nominal.value)];
+     if(required)form.elements.namedItem(`${index}-range`).value=required;
+    }
+   };
+   nominal.addEventListener('input',()=>nominal.setCustomValidity(''));
+  }
  }
  on('#new-calibration-plan','click',()=>edit());document.querySelectorAll('[data-edit-plan]').forEach(b=>b.onclick=()=>edit(plans.find(p=>p.code===b.dataset.editPlan)));
 }

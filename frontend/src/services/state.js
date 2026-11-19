@@ -51,6 +51,7 @@ export function clearSession() {
 }
 export const roles = { admin: '管理员', operator: '检验人员', reviewer: '复核人员' };
 export const statuses = {
+  identity_pending: '待核对身份',
   confirming: '待确认',
   analyzing: '分析中',
   pending: '待复核',

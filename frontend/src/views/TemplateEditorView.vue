@@ -2,7 +2,7 @@
 import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { templateEditor } from '../../report-templates.js';
-import { state, toast } from '../services/state.js';
+import { toast } from '../services/state.js';
 import { api } from '../services/api.js';
 import { navigate } from '../services/navigation.js';
 import { head, esc } from '../services/forms.js';
@@ -22,7 +22,6 @@ onMounted(async () => {
       navigate,
       back: () => navigate('settings'),
       toast,
-      templateScope: state.user.code,
     });
   } catch (e) {
     if (alive) error.value = e.message;

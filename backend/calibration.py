@@ -1,5 +1,7 @@
 """Reusable calibration plans, separate from equipment registration."""
 import json
+import re
+from decimal import Decimal
 from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 from backend.domain import grams
@@ -30,6 +32,15 @@ class CalibrationPlan(BaseModel):
     @model_validator(mode='after')
     def valid_rules(self):
         validate_rules(self.rules)
+        for rule in self.rules:
+            nominal,lower,upper=[grams(value,'g') for value in (rule.nominal,rule.lower,rule.upper)]
+            band=nominal*Decimal('0.0005')
+            if lower<nominal-band or upper>nominal+band:raise ValueError('允许范围不得超出标称质量的 ±0.05%')
+        if self.dual and {grams(rule.nominal,'g') for rule in self.rules}=={100,20,2}:
+            for rule in self.rules:
+                expected='120' if grams(rule.nominal,'g')==100 else '41'
+                if not re.fullmatch(expected+r'\s*(?:[gG]\s*)?(?:量程)?',rule.range.strip()):
+                    raise ValueError('100 g 须使用 120 g 量程，20 g 和 2 g 须使用 41 g 量程')
         return self
 
 def configured(balance):
@@ -58,7 +69,8 @@ def freeze_plan(con,plan):
 
 def attach_plan(balance,plan,fail):
     if balance['dual']!=plan['dual']:fail('校验方案的单/双量程类型与天平不一致')
-    return dict(balance,plan_id=plan['code'],plan_version=plan['version'],weight_group=plan['weight_group'],rules=plan['rules'],stability_indicator=plan['stability_indicator'])
+    return dict(balance,plan_id=plan['code'],plan_version=plan['version'],weight_group=plan['weight_group'],
+                weight_group_version=plan.get('weight_group_version'),rules=plan['rules'],stability_indicator=plan['stability_indicator'])
 
 def require_configured(balance,fail):
     if not configured(balance):fail('该天平尚未配置校验方案，请由管理员或复核人员在基础资料中关联方案后再开始校验')

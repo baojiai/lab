@@ -272,6 +272,7 @@ def progress(ident, **fields):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
         r=get_record(con,ident)
+        if r is None:return
         r.update(fields)
         save(con,r)
 
@@ -279,6 +280,7 @@ def analyze(ident):
     try:
         with connect() as con:
             r=get_record(con,ident)
+            if r is None:return
             users=con.execute('SELECT code FROM users WHERE role="operator" AND active=1').fetchall()
             device_codes={}
             for row in con.execute('SELECT body FROM balances'):
@@ -293,6 +295,9 @@ def analyze(ident):
         result_key=video_key(r)
         bundle=disk_cache.get(result_key) if result_key else None
         if bundle is not None:
+            if not bundle['card_observations'] and r.get('identity_ocr',{}).get('status')!='completed':
+                from backend.identity import scan_record_cards
+                scan_record_cards(ident)
             bundle['diagnostics']['performance']={'workers':WORKERS,'elapsed_seconds':round(perf_counter()-started,3),'cache':'video','original_elapsed_seconds':bundle['diagnostics'].get('performance',{}).get('elapsed_seconds')}
             finish_analysis(ident,bundle,known,device_codes)
             return
@@ -317,14 +322,15 @@ def analyze(ident):
         try:
             from time import perf_counter
             unload_roi=unload_reference_roi(cap,duration) if mode=='unit_visible' and not r.get('roi') else None
-            inspect=lambda item:inspect_sample(item,r.get('roi'),duration,mode,unload_roi)
+            card_duration=0 if r.get('identity_ocr',{}).get('status')=='completed' else duration
+            inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi)
             for observation in ordered_map(inspect,sampled_frames(cap,duration)):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
                     collector.feed(t,None)
                     continue
                 for key,value in observation['timing'].items():diagnostics['stage_seconds'][key]+=value
-                if t<duration/2:
+                if t<card_duration/2:
                     lines=observation['card_lines']
                     card_observations.append({'timestamp':t,'width':observation['width'],'lines':lines})
                 roi=observation['roi']
@@ -359,13 +365,13 @@ def analyze(ident):
         finally:
             cap.release()
         bundle={'candidates':candidates,'diagnostics':diagnostics,'card_observations':card_observations}
-        if result_key:disk_cache.put(result_key,bundle)
-        finish_analysis(ident,bundle,known,device_codes)
+        if finish_analysis(ident,bundle,known,device_codes) and result_key:
+            disk_cache.put(result_key,bundle)
     except Exception as exc:
         progress(ident,status='failed',stage='分析失败：'+str(exc),progress=0)
 
 def finish_analysis(ident,bundle,known,device_codes):
-    from backend.identity import card_candidates,summarize,apply_identity_result
+    from backend.identity import card_candidates,summarize,apply_identity_result,settle_identity,cleanup_rejected_upload
     candidates=bundle['candidates'];diagnostics=bundle['diagnostics']
     card_hits=[];cards=[]
     for item in bundle['card_observations']:
@@ -375,6 +381,7 @@ def finish_analysis(ident,bundle,known,device_codes):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE')
         r=get_record(con,ident)
+        if r is None:return False
         warnings=[]
         if not diagnostics['sampled']:warnings.append('未定位到示值区域，请框选完整显示区和单位后重新分析')
         elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
@@ -382,7 +389,12 @@ def finish_analysis(ident,bundle,known,device_codes):
         elif len(candidates)<sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
         elif len(candidates)>sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'找到{len(candidates)}个稳定候选，多于规则要求，需核对称量分配后处理')
         r.update(status='confirming',progress=100,stage='分析完成' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy=stability_mode(r['balance'])+'_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
-        apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
+        if bundle['card_observations'] or r.get('identity_ocr',{}).get('status')!='completed':
+            apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
+        if settle_identity(con,r):
+            con.commit()
+            cleanup_rejected_upload(ident)
+            return False
         # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
         from backend.domain import grams
         readings=[]; counts=[0,0,0]
@@ -400,3 +412,4 @@ def finish_analysis(ident,bundle,known,device_codes):
         total=sum(rule.get('repeats',3) for rule in r['balance']['rules'])
         if candidates:r['stage']=f'分析完成，识别{len(candidates)}个候选，填入{len(readings)}/{total}项，自动采纳{verification["accepted"]}/{total}项'
         save(con,r); audit(con,None,'分析完成',ident,{'candidates':len(candidates),'automatic_verification':verification,'performance':diagnostics.get('performance')})
+    return True

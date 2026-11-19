@@ -4,7 +4,7 @@ import json
 
 def install_numbers(con):
     con.execute('CREATE TABLE IF NOT EXISTS record_numbers(sequence INTEGER PRIMARY KEY AUTOINCREMENT,record_id TEXT UNIQUE NOT NULL)')
-    con.execute("INSERT INTO record_numbers(record_id) SELECT id FROM records WHERE id NOT IN (SELECT record_id FROM record_numbers) ORDER BY COALESCE(json_extract(body,'$.imported_at'),''),id")
+    con.execute("INSERT INTO record_numbers(record_id) SELECT id FROM records WHERE id NOT IN (SELECT record_id FROM record_numbers) AND COALESCE(json_extract(body,'$.identity_pending'),0)=0 ORDER BY COALESCE(json_extract(body,'$.imported_at'),''),id")
 
 
 def record_number(con,ident):
