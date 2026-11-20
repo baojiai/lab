@@ -84,7 +84,7 @@ export function mountRecordDetail(root, id, ui) {
     $('#content').innerHTML =
       head(
         r.balance.code + ' 校验核对',
-        `<span class="record-number">${r.record_no ? '记录编号：' + esc(r.record_no) : '临时视频 · 待核对编号'}</span><span class="record-dates"><span>校验时间：${esc(minuteTime(r.calibration_time))}</span><span>上传时间：${esc(minuteTime(r.imported_at))}</span></span><span class="record-owner">${esc(r.operator_name)} ${esc(r.operator_current_code || r.operator)} · ${esc(r.balance.unique)}</span>`,
+        `<span class="record-number">${r.record_no ? '记录编号：' + esc(r.record_no) : '临时视频 · 待核对编号'}</span><span class="record-dates"><span>拍摄日期：${esc(r.shooting_date_evidence?.date || '待核对')}${r.shooting_date_evidence?.source === 'speech' ? '（视频口述）' : ''} ${edit ? btn('核对拍摄日期', 'shooting-date') : ''}</span><span>校验时间：${esc(minuteTime(r.calibration_time))}</span><span>上传时间：${esc(minuteTime(r.imported_at))}</span></span><span class="record-owner">${esc(r.operator_name)} ${esc(r.operator_current_code || r.operator)} · ${esc(r.balance.unique)}</span>`,
         `<div>${tag(r.status)} ${tag(r.conclusion)}</div>`
       ) +
       workbench(r, edit, {

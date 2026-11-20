@@ -67,15 +67,21 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
                     item=dict(weighing=f"{rule['nominal']}g / {j}",limits=rule['lower']+' ~ '+rule['upper'],value=x['value']+x['unit'] if x else '缺失',grams=str(g) if x else '—',result=('符合' if grams(rule['lower'],'g')<=g<=grams(rule['upper'],'g') else '超限') if x else '无效')
                     data.append([item[n] for n in columns])
         elif key=='records':
-            data=[['记录编号','校验时间','天平','称量示值','结论','复核人']]
+            from backend.shooting_date import shooting_date
+            data=[['记录编号','拍摄日期','天平','标称质量 / 各次示值','结论','校验人 / 复核人']]
             for item in rows:
-                date=calibration_time(item.get('captured_at'),item.get('speech',{}).get('candidates'),item.get('date_evidence'))
-                readings=' / '.join(x['value']+x['unit'] for x in item.get('readings',[])) or '缺失'
-                data.append([item.get('record_no',''),(date or '待核对').replace('T',' '),item['balance']['code'],readings,item['conclusion'],item['review']['name']])
+                date=shooting_date(item)
+                readings = []
+                for index, rule in enumerate(item['balance']['rules']):
+                    measurements = sorted((x for x in item['readings'] if x['rule_index'] == index), key=lambda x: x['repeat'])
+                    values = '、'.join(f"{x['repeat']}: {x['value']}{x['unit']}" for x in measurements)
+                    readings.append(f"{rule['nominal']}g：{values or '缺失'}")
+                data.append([item.get('record_no',''),(date or '待核对').replace('T',' '),item['balance']['code'],'\n'.join(readings),item['conclusion'],item['operator_name']+' / '+item['review']['name']])
         else:
-            data=[['天平编号 / 唯一号','科室','量程 g / 分度值 mg','砝码组','状态']]
-            data.extend([[x['code']+' / '+x['unique'],x['department'],x['maximum']+' / '+x['division'],x['weight_group'],'启用' if x['active'] else '停用'] for x in balances])
-        table=Table([[para(x,ps) for x in row] for row in data],colWidths=[width/len(data[0])]*len(data[0]),repeatRows=1,splitInRow=1)
+            data=[['天平编号 / 唯一号','科室','量程 g / 分度值 mg','砝码组 / 标称质量 g','状态']]
+            data.extend([[x['code']+' / '+x['unique'],x['department'],x['maximum']+' / '+x['division'],x['weight_group']+' / '+', '.join(rule['nominal'] for rule in x['rules']),'启用' if x['active'] else '停用'] for x in balances])
+        fractions = (.16, .15, .12, .33, .10, .14) if key == 'records' else [1/len(data[0])] * len(data[0])
+        table=Table([[para(x,ps) for x in row] for row in data],colWidths=[width*f for f in fractions],repeatRows=1,splitInRow=1)
         table.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,colors.HexColor('#bac8d0')),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e9eff3')),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]))
         return table
     widths=[v*available/sum(layout['widths']) for v in layout['widths']]
@@ -93,7 +99,14 @@ def grid_story(layout,kind,rows,balances,template,report_no,available,style):
                 slot=Table([[image]],colWidths=[width],rowHeights=[36],hAlign='LEFT')
                 slot.setStyle(TableStyle([('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),0),('TOPPADDING',(0,0),(-1,-1),0),('BOTTOMPADDING',(0,0),(-1,-1),0),('VALIGN',(0,0),(-1,-1),'MIDDLE')]))
                 return slot
-            content=[part for item in rows for part in (para(item['review']['name'],ps),signature(item))] if kind=='range' and len(rows)>1 else signature(r)
+            if kind == 'range' and len(rows) > 1:
+                inner_width = sum(widths[col:col+cs]) - 12
+                slots = max(1, min(len(rows), int(inner_width // 112)))
+                cards = [[para(item['review']['name'], ps), signature(item)] for item in rows]
+                lines = [cards[i:i+slots] for i in range(0, len(cards), slots)]
+                content = Table(lines, colWidths=[inner_width/slots]*slots, splitInRow=1)
+            else:
+                content = signature(r)
         else:
             def resolve(match):
                 key=match.group(1);binding=READING.fullmatch(key)

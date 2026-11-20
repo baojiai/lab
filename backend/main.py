@@ -21,12 +21,13 @@ from backend.store import ROOT, DATA, connect, init, now, save, get_record, audi
 from backend.domain import grams, assess, assessment_issues, reading_status, stability_mode, stable_indicator_status
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.stability_review import review_stability
+from backend.shooting_date import camera_date, shooting_evidence, shooting_date
 from backend.speech import available as speech_available, transcribe_record, subtitles
 from backend.identity import (scan_record_cards, identity_conflict, identity_eligible, settle_identity,
                               cleanup_rejected_upload, REJECTED_UPLOAD, REJECTION_MESSAGE)
 from backend.acceptance import auto_accept_readings
 from backend.calibration import Rule, CalibrationPlan, validate_rules, configured, plans, load_plan, freeze_plan, attach_plan, require_configured
-from backend.catalog import install_catalog, template_by_id, require_group, assigned_group, ensure_default_template, DEFAULT_DAILY
+from backend.catalog import ensure_summary_template, install_catalog, template_by_id, require_group, assigned_group, ensure_default_template, DEFAULT_DAILY
 
 @asynccontextmanager
 async def lifespan(app):
@@ -469,6 +470,7 @@ def detail(ident:str,u=Depends(current)):
         if conflict:r['identity_status']='mismatch'
         from backend.record_time import time_fields
         r.update(time_fields(r))
+        r['shooting_date_evidence'] = shooting_evidence(r)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
@@ -511,6 +513,7 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
         path.unlink(missing_ok=True)
         raise
     r=dict(id=ident,video=name,filename=file.filename,size=size,sha256=sha.hexdigest(),duration=count/fps,captured_at=captured_at,date_reason=date_reason,imported_at=now(),operator=u['code'],operator_name=u['name'],status='identity_pending',stage='临时视频，待核对人员与天平编号',progress=0,roi=None,identity_status='unknown',identity_pending=True,balance_verified=False,readings=[],candidates=[],cards=[],notes='无',checks={'clean':False,'level':False,'internal':'未确认'},review=None)
+    r['shooting_date_evidence'] = camera_date(path)
     jobs=[]
     if auto_analyze:
         r['identity_ocr']={'status':'running','progress':0,'message':'核对视频中的人员与天平编号','started_at':now()}
@@ -862,6 +865,30 @@ def get_subtitles(ident:str,format:Literal['vtt','srt']='vtt',u=Depends(current)
     if speech.get('status')!='completed':fail('字幕尚未生成',404)
     return Response(subtitles(speech['segments'],format),media_type='text/vtt' if format=='vtt' else 'text/plain',headers={'Content-Disposition':f'attachment; filename="{ident}.{format}"'})
 
+class ShootingDateConfirmation(BaseModel):
+    day: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@app.put('/api/records/{ident}/shooting-date')
+def confirm_shooting_date(ident: str, body: ShootingDateConfirmation, u=Depends(current)):
+    try:
+        datetime.fromisoformat(body.day)
+    except ValueError:
+        fail('请输入有效的拍摄日期')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        r = record(con, ident, u)
+        editable(r, u, con)
+        before = shooting_evidence(r)
+        after = dict(date=body.day, source='manual', reason=body.reason,
+                     confirmed_by=u['code'], confirmed_at=now())
+        r['shooting_date_evidence'] = after
+        save(con, r)
+        audit(con, u, '核对视频拍摄日期', ident, {'before': before, 'after': after})
+    return after
+
+
 class DateConfirmation(BaseModel):
     captured_at:str
     reason:str=Field(min_length=3,max_length=500)
@@ -924,8 +951,14 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
     roles(u,'reviewer','admin')
     with connect() as con:
         from backend.numbering import record_number
+        def export_date(record):
+            return shooting_date(record) if kind == 'range' else record['captured_at']
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
-        rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or r['captured_at'][:10]>=start) and (not end or r['captured_at'][:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
+        if kind == 'range':
+            for r in rows:
+                if r['status'] == 'reviewed':
+                    r['shooting_date_evidence'] = shooting_evidence(r)
+        rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or export_date(r)[:10]>=start) and (not end or bool(export_date(r)) and export_date(r)[:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
         if record_id: rows=[r for r in rows if r['id']==record_id]
         if record_id and rows and not identity_eligible(rows[0],con):fail('此记录的人员身份核验未通过，不能导出报告',409)
         rows=[r for r in rows if not r.get('identity_pending') and identity_eligible(r,con)]
@@ -933,10 +966,14 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
         bs=[json.loads(x['body']) for x in con.execute('SELECT body FROM balances')]
         if balance: bs=[b for b in bs if b['code']==balance]
         if kind!='inventory' and not rows: fail('所选范围内没有已复核记录')
-        template=template_by_id(con,template_id,kind,fail) if template_id else None
+        template = None
+        if template_id:
+            template = template_by_id(con, template_id, kind, fail)
+        elif kind != 'daily':
+            template = ensure_summary_template(con, kind)
         if template and template_version and template.get('version')!=template_version:fail('模板版本已更新，请刷新页面后重新预览',409)
         template_info={key:template.get(key) for key in ('code','name','version')} if template else None
-        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'template':template_info,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':r['captured_at'],'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'template':template_info,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':export_date(r),'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
         export_id=None
         if not render_preview:
             audit(con,u,'导出PDF',kind,{'kind':kind,'file':'','records':[r['id'] for r in rows]})

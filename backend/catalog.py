@@ -49,6 +49,22 @@ class ReportTemplate(BaseModel):
             raise ValueError('模板必须保留砝码次数、原单位示值和判定列，且列不能重复')
         return value
 
+SUMMARY_TITLES = {'range': '电子天平日期范围校验统计记录', 'inventory': '电子天平清单'}
+
+
+def ensure_summary_template(con, kind):
+    code = 'default-' + kind
+    key = 'template:' + code
+    row = con.execute('SELECT body FROM settings WHERE key=?', (key,)).fetchone()
+    if not row:
+        title = SUMMARY_TITLES[kind]
+        template = ReportTemplate(name=title, title=title, kind=kind)
+        body = dict(with_layout(template.model_dump()), version=1)
+        con.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (key, json.dumps(body, ensure_ascii=False)))
+        row = con.execute('SELECT body FROM settings WHERE key=?', (key,)).fetchone()
+    return dict(json.loads(row['body']), code=code)
+
+
 class PublishTemplate(ReportTemplate):
     base_version:int|None=Field(default=None,ge=0)
 
@@ -180,6 +196,8 @@ def install_catalog(app,current,roles,fail):
     def list_templates(u=Depends(current)):
         with connect() as con:
             ensure_default_template(con)
+            for kind in SUMMARY_TITLES:
+                ensure_summary_template(con, kind)
             return entries(con,'template:')
 
     @app.put('/api/templates/{code}')
@@ -189,6 +207,9 @@ def install_catalog(app,current,roles,fail):
         if not re.fullmatch('[A-Za-z0-9_-]{2,40}',code):fail('模板编号须为2～40位字母、数字、下划线或短横线')
         with connect() as con:
             con.execute('BEGIN IMMEDIATE')
+            for kind in SUMMARY_TITLES:
+                if code == 'default-' + kind and (body.kind != kind or not body.active):
+                    fail('系统默认模板须保留原报告类型并保持启用')
             if code==DEFAULT_DAILY:
                 ensure_default_template(con)
                 if body.kind!='daily' or not body.active:fail('默认日常模板须为启用的单日校验模板')

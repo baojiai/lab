@@ -167,7 +167,8 @@ def test_workflow_permissions_lock_and_reports():
             from pypdf import PdfReader
             reader=PdfReader(io.BytesIO(res.content)); text=''.join(p.extract_text() for p in reader.pages)
             assert '电子天平' in text
-            if kind!='inventory': assert '2026-10-30' in text
+            if kind=='daily': assert '2026-10-30' in text
+            if kind=='range': assert '拍摄日期' in text and '待核对' in text and '2026-10-30' not in text
         login(c,'JY001')
         assert c.get('/api/signature-preview').status_code==403
         assert c.get('/api/reports').status_code==403
@@ -1357,3 +1358,85 @@ def test_reading_colors_distinguish_pending_from_confirmed_out_of_range():
     assert any('超出上限' in reason for reason in exceeded['reasons'])
     r['readings'].pop(0)
     assert reading_status(r,0,1)['label']=='缺少称量'
+
+def test_summary_defaults_edit_and_five_day_pdf():
+    from backend.reports import generate_report
+    from backend.template_preview import sample_record
+    from pypdf import PdfReader
+    with TestClient(app) as client:
+        login(client, 'QY001')
+        templates = {t['code']: t for t in client.get('/api/templates').json()}
+        balance = client.get('/api/balances').json()[0]
+        for kind in ('range', 'inventory'):
+            template = templates['default-' + kind]
+            body = dict(template, title='修改后的报告', base_version=template['version'])
+            response = client.put('/api/templates/' + template['code'], json=body)
+            assert response.status_code == 200, response.text
+            try:
+                if kind == 'inventory':
+                    pdf = client.get('/api/reports', params={'kind': kind})
+                    assert '修改后的报告' in PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
+                else:
+                    rows = []
+                    for day in reversed(range(1, 7)):
+                        record = sample_record(balance, template)
+                        record.update(record_no=f'JL-DAY-{day}', captured_at='2020-01-01',
+                                      shooting_date_evidence={'date': f'2026-11-{day:02d}', 'source': 'camera'},
+                                      imported_at='2025-01-01', speech={'candidates': [{'date': '2024-01-01'}]})
+                        rows.append(record)
+                    pdf = generate_report(kind, rows, [balance], response.json())
+                    pages = [page.extract_text() for page in PdfReader(pdf).pages]
+                    assert len(pages) == 2
+                    assert all(f'JL-DAY-{day}' in pages[0] for day in range(1, 6))
+                    assert 'JL-DAY-6' in pages[1] and 'JL-DAY-6' not in pages[0]
+                    assert '2026-11-06' in pages[1] and '2020-01-01' not in pages[1]
+            finally:
+                restore = dict(template, base_version=response.json()['version'])
+                assert client.put('/api/templates/' + template['code'], json=restore).status_code == 200
+
+def test_shooting_date_reads_original_camera_tag_only(tmp_path):
+    import av
+    import numpy as np
+    from backend.shooting_date import camera_date, shooting_date
+    for tagged in (False, True):
+        path = tmp_path / f'{tagged}.mp4'
+        with av.open(str(path), 'w', options={'movflags': 'use_metadata_tags'}) as output:
+            output.metadata['creation_time'] = '2026-11-20T03:00:00Z'
+            if tagged:
+                output.metadata['com.apple.quicktime.creationdate'] = '2026-11-05T00:10:00+0800'
+            stream = output.add_stream('mpeg4', rate=1)
+            stream.width = stream.height = 32
+            frame = av.VideoFrame.from_ndarray(np.zeros((32,32,3), dtype=np.uint8), format='rgb24')
+            for packet in stream.encode(frame) + stream.encode():
+                output.mux(packet)
+        assert camera_date(path) == ({'date':'2026-11-05','source':'camera'} if tagged else None)
+    assert shooting_date({'captured_at':'2026-11-17', 'imported_at':'2026-11-17'}) == ''
+
+
+def test_shooting_date_from_saved_speech_and_conflicting_days():
+    from backend.shooting_date import shooting_evidence
+    spoken = {'date':'2026-09-10', 'text':'2026年9月10日，天平校验', 'timestamp':1.23}
+    record = {'imported_at':'2026-11-17', 'shooting_date_evidence':None,
+              'speech':{'candidates':[spoken, dict(spoken, datetime='2026-09-10T09:30')]}}
+    assert shooting_evidence(record) == {'date':'2026-09-10', 'source':'speech', 'candidate':spoken}
+    record['speech']['candidates'].append({'date':'2026-09-11'})
+    assert shooting_evidence(record) is None
+    record['shooting_date_evidence'] = {'date':'2026-09-12', 'source':'manual'}
+    assert shooting_evidence(record) == record['shooting_date_evidence']
+
+
+
+def test_manual_shooting_date_is_independent():
+    with TestClient(app) as client:
+        login(client,'JY001')
+        balance = client.get('/api/balances').json()[0]
+        r = make_record(balance, 'manual-shoot-date')
+        with connect() as con:
+            save(con,r)
+        path = '/api/records/' + r['id']
+        assert client.put(path+'/shooting-date',json={'day':'2026-02-31','reason':'原机核对'}).status_code == 400
+        saved = client.put(path+'/shooting-date',json={'day':'2026-10-26','reason':'原机核对'})
+        assert saved.status_code == 200, saved.text
+        detail = client.get(path).json()
+        assert detail['shooting_date_evidence']['date'] == '2026-10-26'
+        assert detail['captured_at'] == r['captured_at']

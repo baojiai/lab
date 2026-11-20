@@ -15,6 +15,10 @@ def calibration_time(captured, candidates=None, evidence=None):
     return captured[:16] if captured else None
 
 
+def record_calibration_time(record):
+    return calibration_time(record.get('captured_at'), record.get('speech', {}).get('candidates'), record.get('date_evidence'))
+
+
 def sqlite_calibration_time(captured, candidates, evidence):
     return calibration_time(captured,json.loads(candidates or '[]'),json.loads(evidence or '{}'))
 
