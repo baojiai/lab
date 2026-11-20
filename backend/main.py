@@ -951,15 +951,13 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
     roles(u,'reviewer','admin')
     with connect() as con:
         from backend.numbering import record_number
-        def export_date(record):
-            return shooting_date(record) if kind == 'range' else record['captured_at']
         rows=[json.loads(x['body']) for x in con.execute('SELECT body FROM records ORDER BY rowid')]
-        if kind == 'range':
-            for r in rows:
-                if r['status'] == 'reviewed':
-                    r['shooting_date_evidence'] = shooting_evidence(r)
-        rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not start or export_date(r)[:10]>=start) and (not end or bool(export_date(r)) and export_date(r)[:10]<=end) and (not conclusion or r['conclusion']==conclusion)]
+        rows=[r for r in rows if r['status']=='reviewed' and (not balance or r['balance']['code']==balance) and (not conclusion or r['conclusion']==conclusion)]
         if record_id: rows=[r for r in rows if r['id']==record_id]
+        for r in rows:
+            r['shooting_date_evidence'] = shooting_evidence(r)
+        if start or end:
+            rows = [r for r in rows if (day := shooting_date(r)) and (not start or start <= day) and (not end or day <= end)]
         if record_id and rows and not identity_eligible(rows[0],con):fail('此记录的人员身份核验未通过，不能导出报告',409)
         rows=[r for r in rows if not r.get('identity_pending') and identity_eligible(r,con)]
         for r in rows:r['record_no']=record_number(con,r['id'])
@@ -973,7 +971,7 @@ def report_export(kind:Literal['daily','range','inventory']='daily',balance:str=
             template = ensure_summary_template(con, kind)
         if template and template_version and template.get('version')!=template_version:fail('模板版本已更新，请刷新页面后重新预览',409)
         template_info={key:template.get(key) for key in ('code','name','version')} if template else None
-        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'template':template_info,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':export_date(r),'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
+        if preview: return {'count':len(rows) if kind=='daily' else 1,'records':len(rows),'balances':len(bs),'reviewer':u['name'],'kind':kind,'template':template_info,'items':[{'id':r['id'],'record_no':r['record_no'],'balance':r['balance']['code'],'date':shooting_date(r),'operator':r['operator_name'],'reviewer':r['review']['name'],'conclusion':r['conclusion'],'readings':[{'mass':r['balance']['rules'][x['rule_index']]['nominal'],'repeat':x['repeat'],'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in r['readings']]} for r in rows[:5]],'inventory':[{'code':b['code'],'unique':b['unique'],'weight_group':b['weight_group']} for b in bs]}
         export_id=None
         if not render_preview:
             audit(con,u,'导出PDF',kind,{'kind':kind,'file':'','records':[r['id'] for r in rows]})

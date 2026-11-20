@@ -137,6 +137,7 @@ def test_workflow_permissions_lock_and_reports():
         assert c.put('/api/balances/TP001',json={}).status_code in (403,422)
         balance=c.get('/api/balances').json()[0]
         r=make_record(balance)
+        r['shooting_date_evidence'] = {'date': '2026-10-29', 'source': 'camera'}
         assert assess(r)=='校验有效'
         boundary=copy.deepcopy(r); boundary['readings'][0]['value']=balance['rules'][0]['upper']; assert assess(boundary)=='校验有效'
         boundary['readings'][0]['value']=str(float(balance['rules'][0]['upper'])+.00001); assert assess(boundary)=='天平异常'
@@ -167,8 +168,8 @@ def test_workflow_permissions_lock_and_reports():
             from pypdf import PdfReader
             reader=PdfReader(io.BytesIO(res.content)); text=''.join(p.extract_text() for p in reader.pages)
             assert '电子天平' in text
-            if kind=='daily': assert '2026-10-30' in text
-            if kind=='range': assert '拍摄日期' in text and '待核对' in text and '2026-10-30' not in text
+            if kind=='daily': assert '2026-10-29' in text
+            if kind=='range': assert '拍摄日期' in text and '2026-10-29' in text and '2026-10-30' not in text
         login(c,'JY001')
         assert c.get('/api/signature-preview').status_code==403
         assert c.get('/api/reports').status_code==403
@@ -1393,6 +1394,34 @@ def test_summary_defaults_edit_and_five_day_pdf():
             finally:
                 restore = dict(template, base_version=response.json()['version'])
                 assert client.put('/api/templates/' + template['code'], json=restore).status_code == 200
+
+def test_report_date_filters_and_daily_pdf_use_filming_date():
+    from pypdf import PdfReader
+
+    with TestClient(app) as client:
+        login(client, 'QY001')
+        balance = dict(client.get('/api/balances').json()[0], code='FILM-DATE')
+        record = make_record(balance, 'report-filming-date')
+        record.update(status='reviewed', captured_at='2026-11-17',
+                      shooting_date_evidence={'date': '2026-09-10', 'source': 'camera'},
+                      review={'name': '复核人', 'signature': None, 'opinion': '通过', 'at': '2026-11-19'})
+        undated = dict(record, id='report-filming-date-unknown', shooting_date_evidence=None)
+        with connect() as con:
+            save(con, record)
+            save(con, undated)
+        for kind in ('daily', 'range'):
+            params = {'kind': kind, 'balance': balance['code'], 'preview': True}
+            for bounds in ({'start': '2026-09-10', 'end': '2026-09-10'}, {'end': '2026-09-10'}):
+                response = client.get('/api/reports', params=params | bounds)
+                assert response.status_code == 200, response.text
+                assert [(item['id'], item['date']) for item in response.json()['items']] == [('report-filming-date', '2026-09-10')]
+            assert client.get('/api/reports', params=params | {'start': '2026-11-17'}).status_code == 400
+        for preview in (True, False):
+            pdf = client.get('/api/reports', params={'balance': balance['code'], 'start': '2026-09-10', 'render_preview': preview})
+            assert pdf.status_code == 200, pdf.text
+            content = PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
+            assert '拍摄日期' in content and '2026-09-10' in content and '2026-11-17' not in content
+
 
 def test_shooting_date_reads_original_camera_tag_only(tmp_path):
     import av

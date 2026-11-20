@@ -10,6 +10,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.lib.pagesizes import A4, landscape
 from backend.store import DATA, ROOT
 from backend.domain import grams
+from backend.shooting_date import shooting_date
 
 def font():
     import os
@@ -69,7 +70,7 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
     elif kind=='daily':
         r=rows[0]; b=r['balance']
         story=[Paragraph(escape(template.get('title','电子天平日常校验记录表')),title)]
-        data=[['项目','记录内容'],['记录编号',r.get('record_no',r['id'])],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max g / d mg',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['校验日期',r['captured_at'].replace('T',' ')],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码组编号',b['weight_group']]]
+        data=[['项目','记录内容'],['记录编号',r.get('record_no',r['id'])],['科室',b['department']],['天平编号 / 唯一号',b['code']+' / '+b['unique']],['Max g / d mg',b['maximum']+' / '+b['division']],['内部校正方式',b['correction']],['拍摄日期',shooting_date(r) or '待核对'],['清洁 / 水平调节 / 内部校正是否通过',('是' if r['checks']['clean'] else '未确认')+' / '+('是' if r['checks']['level'] else '未确认')+' / '+r['checks']['internal']],['砝码组编号',b['weight_group']]]
         story.extend([table(data,[180,300]),Spacer(1,12)])
         names=['weighing','limits','value','grams','result']
         headings=['砝码 / 次数','限度 g','测量示值','换算 g','判定']
@@ -89,7 +90,6 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+r['conclusion']),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer',''))])
     if kind == 'range' and template.get('layout'):
         from backend.table_layout import grid_story
-        from backend.shooting_date import shooting_date
         by_day = {}
         for record in rows:
             date = shooting_date(record)
@@ -104,6 +104,8 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
     elif template.get('layout'):
         from backend.table_layout import grid_story
         story=grid_story(template['layout'],kind,rows,balances,template,report_no,available,style)
+        if kind == 'daily':
+            story.extend([Spacer(1, 8), p('拍摄日期：' + (shooting_date(rows[0]) or '待核对'))])
     elif report_no:story.insert(1,p('报告编号：'+report_no))
     def footer(canvas,doc):
         canvas.setFont('Chinese',8); canvas.setFillColor(colors.HexColor('#667788'))

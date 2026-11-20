@@ -121,11 +121,11 @@ onBeforeUnmount(() => {
           </div>
           <div class="grid2">
             <div class="field">
-              <label for="export-start">{{ form.kind === 'range' ? '拍摄开始日期' : '开始日期' }}</label
+              <label for="export-start">拍摄开始日期</label
               ><input id="export-start" name="start" v-model="form.start" type="date" />
             </div>
             <div class="field">
-              <label for="export-end">{{ form.kind === 'range' ? '拍摄结束日期' : '结束日期' }}</label
+              <label for="export-end">拍摄结束日期</label
               ><input id="export-end" name="end" v-model="form.end" type="date" />
             </div>
           </div>
