@@ -8,7 +8,7 @@
 .detail-header .record-dates>span:first-child{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
 @media(min-width:1201px){
  .detail-header{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);align-items:start}
- .detail-toolbar{display:grid;justify-content:stretch;gap:8px;max-width:100%}
+ .detail-toolbar{display:grid;justify-content:stretch;gap:8px;max-width:100%;margin-top:12px}
  .detail-actions{justify-content:flex-end;margin-left:0}
  .detail-actions>button:not(:only-child){flex:1 1 auto}
 }
