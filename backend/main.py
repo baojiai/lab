@@ -20,6 +20,7 @@ import cv2
 from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify, canonical_code, public_user
 from backend.domain import grams, assess, assessment_issues, reading_status, range_operation_confirmed, stability_mode, stable_indicator_status
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
+from backend.range_video import supported as supports_range_video
 from backend.stability_review import review_stability
 from backend.shooting_date import camera_date, shooting_evidence, shooting_date
 from backend.speech import available as speech_available, transcribe_record, subtitles
@@ -110,6 +111,13 @@ def editable(r,u,con):
 def record_review_token(record):
     content=json.dumps(record,ensure_ascii=False,sort_keys=True,separators=(',',':'))
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
+
+def can_retry_video_analysis(r):
+    return (r['status'] in ('confirming','returned','failed')
+            and bool(r.get('analyzed_at')) and supports_range_video(r['balance'])
+            and not any(row.get('confirmed') for row in r['readings'])
+            and all(c.get('id','').startswith('auto-') for c in r['candidates'])
+            and r.get('speech',{}).get('status')!='running')
 
 class Login(BaseModel):
     code: str
@@ -475,6 +483,7 @@ def detail(ident:str,u=Depends(current)):
         r['assessment_issues']=assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
         r['range_confirmed'] = range_operation_confirmed(r)
+        r['can_retry_video_analysis'] = bool(can_retry_video_analysis(r))
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
 
@@ -546,6 +555,7 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
 class AnalyzeInput(BaseModel):
     roi:list[float]|None=None
     refresh_balance:bool=False
+    retry:bool=False
 
 def validate_roi(roi):
     if roi is not None and (len(roi)!=4 or not all(0<=v<=1 for v in roi) or not roi[0]<roi[2] or not roi[1]<roi[3]):fail('显示区域坐标无效')
@@ -574,7 +584,8 @@ def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
             r['balance']=current_balance_for_analysis(con,r)
     if body.timestamp>=r['duration']:fail('时间超出视频范围')
     if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
-    return preview_reading(DATA/'videos'/r['video'],body.timestamp,body.roi,stability_mode(r['balance']))
+    return preview_reading(DATA/'videos'/r['video'],body.timestamp,body.roi,stability_mode(r['balance']),
+                           sartorius=supports_range_video(r['balance']))
 
 @app.post('/api/records/{ident}/analyze')
 def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(current)):
@@ -583,11 +594,15 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
         if r.get('identity_ocr',{}).get('status')=='running':fail('编号卡片仍在识别，请等待完成后开始示值分析')
-        if r['readings'] and r.get('analyzed_at'): fail('已有分析结果，请新建记录以保留原始识别值',409)
+        if body.retry:
+            if not can_retry_video_analysis(r) or body.refresh_balance or body.roi!=r.get('roi'):
+                fail('只能用原显示区域重新识别尚未确认的称量',409)
+        elif r['readings'] and r.get('analyzed_at'):
+            fail('已有分析结果，请新建记录以保留原始识别值',409)
         updated_balance=current_balance_for_analysis(con,r) if body.refresh_balance or not configured(r['balance']) else r['balance']
         require_configured(updated_balance,fail)
         if r.get('analyzed_at'):
-            r.setdefault('analysis_history',[]).append({k:r.get(k) for k in ('analyzed_at','balance','roi','cards','candidates','readings','ocr_diagnostics','ocr_warnings','stage','stability_policy')})
+            r.setdefault('analysis_history',[]).append({k:r.get(k) for k in ('analyzed_at','balance','roi','cards','candidates','readings','ocr_diagnostics','ocr_warnings','stage','stability_policy','range_evidence')})
         if updated_balance!=r['balance']:
             audit(con,u,'重新分析时更新天平资料',ident,{'before':r['balance'],'after':updated_balance})
             if updated_balance.get('dual') and updated_balance.get('rules') != r['balance'].get('rules'):
@@ -695,6 +710,8 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
         require_configured(r['balance'],fail)
+        if r['balance']['dual'] and body.range_confirmed is not None:
+            fail('双量程切换由视频识别确认')
         if body.repeat>r['balance']['rules'][body.rule_index].get('repeats',3):fail('称量次数超过本记录规则要求')
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
         if not c: fail('必须先定位原视频证据，不能直接补造读数')
@@ -708,7 +725,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
                 if t<0:fail('证据时间不足2秒，请选择稳定后的画面')
                 f=frame_at(DATA/'videos'/r['video'],t)
                 roi=r.get('roi') or (detect(f) if r.get('analyzed_at') and yolo_available() else None)
-                result=read_display(crop(f,roi) if roi else f,mode)
+                result=read_display(crop(f,roi) if roi else f,mode,sartorius=supports_range_video(r['balance']))
                 if mode=='circle_absent' and result['indicator']['status']=='present':fail('证据窗口内仍存在不稳定圆圈，请等待圆圈消失后连续稳定2秒，再定位证据')
                 patch=crop(f,roi) if roi else f
                 gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
@@ -728,7 +745,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
                     f=frame_at(DATA/'videos'/r['video'],left+step*.5)
                     box=r.get('roi') or detect(f)
                     if box is None:continue
-                    observed=read_display(crop(f,box),mode)
+                    observed=read_display(crop(f,box),mode,sartorius=supports_range_video(r['balance']))
                     parsed=observed.get('parsed')
                     if parsed and observed.get('confidence',0)>=.8 and grams(*parsed)==0:
                         unloaded=True;break
@@ -737,7 +754,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
-        legacy_range = body.range_confirmed if body.range_confirmed is not None else bool(old and old.get('range_confirmed'))
+        legacy_range = bool(old and old.get('range_confirmed'))
         updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,speech_reviewed=True,speech_evidence=(old.get('speech_evidence') or {}) if old else {},confirmed=True,evidence_confirmed=True,range_confirmed=legacy_range if r['balance']['dual'] else True)
         if old: r['readings'].remove(old)
         r['readings'].append(updated); save(con,r)
@@ -777,10 +794,10 @@ class Notes(BaseModel):
 def notes(ident:str,body:Notes,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
+        if r['balance']['dual'] and body.range_confirmed is not None:
+            fail('双量程切换由视频识别确认')
         r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
         r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
-        if r['balance']['dual'] and body.range_confirmed is not None:
-            r['range_confirmed'] = body.range_confirmed
         save(con,r); audit(con,u,'确认仪器状态与备注',ident,body.model_dump())
     return r
 

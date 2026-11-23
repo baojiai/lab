@@ -48,8 +48,10 @@ def video_key(record):
     # 空载阈值依赖分度值和最小砝码；规则变更后重新构建稳定候选。
     from decimal import Decimal
     from backend.domain import stability_mode
+    from backend.range_video import supported
     mode=stability_mode(record['balance'])
-    revision=DISPLAY_REVISION+'-decimal-division-'+mode
+    revision=DISPLAY_REVISION+'-range-evidence-v1-'+mode
     payload=[revision,cv2.__version__,record['sha256'],record['roi'],record['balance']['division'],
-             str(min(Decimal(x['nominal']) for x in record['balance']['rules']))]
+             str(min(Decimal(x['nominal']) for x in record['balance']['rules'])),
+             bool(record['balance'].get('dual')),bool(supported(record['balance']))]
     return 'video:'+hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()

@@ -11,6 +11,7 @@ from backend.store import ROOT, DATA, connect, get_record, save, audit
 from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS
 from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION,DISPLAY_REVISION
 from backend.acceptance import auto_accept_readings
+from backend.range_video import RangeObserver, recover_decimal, recover_final_one, reread_unit, supported as supports_range_video
 
 _lock = threading.Lock()
 _detector = None
@@ -44,15 +45,27 @@ def ocr(image, *, auto_rotate=True):
     disk_cache.put(disk_key,lines)
     return lines
 
-def read_display(image, mode='circle_absent'):
-    key=image_key(image,mode)
+def read_display(image, mode='circle_absent', *, sartorius=False):
+    key=image_key(image,(mode,sartorius))
     cached=_display_cache.get(key)
     if cached is not None:return cached
     from backend.stability import number_line,circle_indicator
     # 正向拍摄的天平屏幕无需纠正文字方向，七段数字容易被误旋转 180°。
     lines=ocr(image,auto_rotate=False)
-    parsed,confidence=reading_from_lines(lines,max_overlap=.45 if mode=='unit_visible' else .15)
+    overlap=.45 if mode=='unit_visible' else .15
+    parsed,confidence=reading_from_lines(lines,max_overlap=overlap)
     unit_recovered=False
+    if sartorius and (not valid_sartorius_reading(parsed) or confidence<.8):
+        gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+        contrast=cv2.cvtColor(cv2.createCLAHE(clipLimit=2).apply(gray),cv2.COLOR_GRAY2BGR)
+        alternate=ocr(contrast,auto_rotate=False)
+        recovered,score=reading_from_lines(alternate,max_overlap=overlap)
+        if valid_sartorius_reading(recovered):
+            if valid_sartorius_reading(parsed) and parsed!=recovered:
+                return {'lines':lines,'parsed':None,'confidence':0,'unit_recovered':False,
+                        'indicator':{'status':'unknown','message':'两次画面复读的示值不一致'}}
+            if not valid_sartorius_reading(parsed) or score>confidence:
+                lines,parsed,confidence=alternate,recovered,score
     if mode=='unit_visible' and (not parsed or confidence<.8):
         main=number_line(lines)
         if main:
@@ -61,10 +74,20 @@ def read_display(image, mode='circle_absent'):
             if x2>x1 and y2>0:
                 tighter=ocr(image[:y2,x1:x2],auto_rotate=False)
                 recovered,score=reading_from_lines(tighter,max_overlap=.45)
-                if recovered and score>=.8 and recovered[0]==main['text'].strip():
+                if (recovered and score>=.8 and recovered[0]==main['text'].strip()
+                    and (not sartorius or valid_sartorius_reading(recovered))):
                     parsed,confidence=recovered,score
                     unit_recovered=True
                     lines=[{**line,'box':[[x+x1,y] for x,y in line['box']]} for line in tighter]
+    if sartorius and (not parsed or confidence<.8):
+        main=number_line(lines)
+        if main:
+            unit=reread_unit(image,main,lines,parsed[1] if parsed else None,engine_call)
+            if unit:
+                parsed=(main['text'].strip(),unit['text'])
+                confidence=min(main['confidence'],unit['confidence'])
+                lines=lines+[unit]
+                unit_recovered=True
     if not parsed:
         main=number_line(lines)
         if main:
@@ -84,6 +107,16 @@ def read_display(image, mode='circle_absent'):
                     unit=votes[0][0];score=min(x[1] for x in votes)
                     lines.append({'box':[[x1,y1],[x2,y1],[x2,y2],[x1,y2]],'text':unit,'confidence':score,'source':'独立单位图像复读'})
                     parsed=(main['text'].strip(),unit);confidence=min(main['confidence'],score);unit_recovered=True
+    if sartorius and not valid_sartorius_reading(parsed):
+        main=number_line(lines)
+        value=None
+        if main and parsed and parsed[1]=='g':
+            value=recover_decimal(image,main) or recover_final_one(image,main)
+        if value:
+            parsed=(value,'g')
+            lines=[dict(line,text=value,source='数字局部画面复读') if line is main else line for line in lines]
+        else:
+            parsed,confidence=None,0
     if mode=='unit_visible':
         visible=parsed is not None and confidence>=.8
         indicator={'status':'present' if visible else 'unknown',
@@ -96,13 +129,20 @@ def read_display(image, mode='circle_absent'):
     _display_cache.put(key,result)
     return result
 
+def valid_sartorius_reading(parsed):
+    if not parsed:
+        return False
+    value,unit=parsed
+    pattern=r'[+-]?\d{1,3}\.\d{4}' if unit=='g' else r'[+-]?\d{1,5}\.\d{1,2}'
+    return bool(re.fullmatch(pattern,value))
+
 def sampled_frames(cap,duration):
     # 保留原CAP_PROP_POS_MSEC选帧方式，避免视频时间戳差异改变证据帧。
     for n in range(int(duration*2)):
         t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
         yield n,t,frame if ok else None
 
-def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None):
+def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sartorius=False):
     from time import perf_counter
     n,t,frame=item
     if frame is None:return {'n':n,'timestamp':t,'missing':True}
@@ -115,7 +155,7 @@ def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None):
     if selected:
         patch=crop(frame,selected);gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
         readable=float(gray.mean())>25 and float(gray.std())>8
-        display=read_display(patch,mode) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
+        display=read_display(patch,mode,sartorius=sartorius) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
     unloaded_hint=False
     if unload_roi and (not selected or (same_screen(selected,unload_roi) and not display['parsed'] and not display.get('zero_without_unit'))):
         # 短零值容易漏检。参考框只确认空载，不能提供正式示值或稳定证据。
@@ -247,7 +287,7 @@ def unload_reference_roi(cap,duration):
     roi[0]=min(box[0] for box in group)
     return roi
 
-def preview_reading(path,timestamp,roi,mode='circle_absent'):
+def preview_reading(path,timestamp,roi,mode='circle_absent',*,sartorius=False):
     import base64
     frame=frame_at(path,timestamp)
     roi=roi if roi is not None else detect(frame)
@@ -256,7 +296,7 @@ def preview_reading(path,timestamp,roi,mode='circle_absent'):
     patch=crop(frame,roi)
     gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
     readable=float(gray.mean())>25 and float(gray.std())>8
-    result=read_display(patch,mode)
+    result=read_display(patch,mode,sartorius=sartorius)
     lines=result['lines'];parsed=result['parsed'];confidence=result['confidence'];indicator=result['indicator']
     warnings=[]
     if not readable:warnings.append('画面偏暗或对比度不足，请选择清晰的显示画面')
@@ -290,6 +330,8 @@ def analyze(ident):
         from time import perf_counter
         started=perf_counter()
         mode=stability_mode(r['balance'])
+        sartorius=supports_range_video(r['balance'])
+        range_observer=RangeObserver() if sartorius else None
         stable_status=stable_indicator_status(mode)
         known={x['code'] for x in users}
         result_key=video_key(r)
@@ -323,11 +365,13 @@ def analyze(ident):
             from time import perf_counter
             unload_roi=unload_reference_roi(cap,duration) if mode=='unit_visible' and not r.get('roi') else None
             card_duration=0 if r.get('identity_ocr',{}).get('status')=='completed' else duration
-            inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi)
+            inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi,sartorius=sartorius)
             for observation in ordered_map(inspect,sampled_frames(cap,duration)):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
                     collector.feed(t,None)
+                    if range_observer:
+                        range_observer.observe(t,{})
                     continue
                 for key,value in observation['timing'].items():diagnostics['stage_seconds'][key]+=value
                 if t<card_duration/2:
@@ -335,6 +379,8 @@ def analyze(ident):
                     card_observations.append({'timestamp':t,'width':observation['width'],'lines':lines})
                 roi=observation['roi']
                 display=observation['display'] or {}
+                if range_observer:
+                    range_observer.observe(t,display)
                 unitless_zero=observation['unloaded_hint'] or display.get('zero_without_unit',False)
                 unloaded=unitless_zero and t-last_unitless_zero<=.8
                 if unitless_zero:last_unitless_zero=t
@@ -365,6 +411,8 @@ def analyze(ident):
         finally:
             cap.release()
         bundle={'candidates':candidates,'diagnostics':diagnostics,'card_observations':card_observations}
+        if r['balance'].get('dual'):
+            bundle['range_evidence']=range_observer.evidence() if range_observer else {'status':'unsupported'}
         if finish_analysis(ident,bundle,known,device_codes) and result_key:
             disk_cache.put(result_key,bundle)
     except Exception as exc:
@@ -389,6 +437,8 @@ def finish_analysis(ident,bundle,known,device_codes):
         elif len(candidates)<sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
         elif len(candidates)>sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'找到{len(candidates)}个稳定候选，多于规则要求，需核对称量分配后处理')
         r.update(status='confirming',progress=100,stage='分析完成' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy=stability_mode(r['balance'])+'_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
+        if 'range_evidence' in bundle:
+            r['range_evidence']=bundle['range_evidence']
         if bundle['card_observations'] or r.get('identity_ocr',{}).get('status')!='completed':
             apply_identity_result(r,{'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':r['duration']/2,'candidates':summarize(card_hits)},known,device_codes)
         if settle_identity(con,r):

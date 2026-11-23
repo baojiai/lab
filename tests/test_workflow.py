@@ -538,7 +538,7 @@ def test_manual_confirmation_rejects_busy_circle_in_evidence_window(monkeypatch)
     import backend.main as main
     import numpy as np
     monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),200,dtype=np.uint8))
-    monkeypatch.setattr(main,'read_display',lambda image,mode:{'indicator':{'status':'present'}})
+    monkeypatch.setattr(main,'read_display',lambda image,mode,**kwargs:{'indicator':{'status':'present'}})
     with TestClient(app) as c:
         login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'busy-manual')
@@ -642,21 +642,75 @@ def test_double_range_confirmation_is_independent_of_reading_status():
             save(con, record)
         path = '/api/records/range-confirmation'
         before = client.get(path).raise_for_status().json()
-        assert before['assessment_issues'] == ['量程操作尚未确认']
+        assert before['assessment_issues'] == ['视频未确认双量程切换']
         assert all(status['state'] == 'confirmed' for status in before['reading_statuses'])
         assert not before['range_confirmed'] and before['conclusion'] == '过程无效'
 
         checks = {'notes': '无', 'clean': True, 'level': True, 'internal': '是'}
-        client.put(path + '/notes', json=checks | {'range_confirmed': True}).raise_for_status()
+        assert client.put(path + '/notes', json=checks | {'range_confirmed': True}).status_code == 400
+        client.put(path + '/notes', json=checks).raise_for_status()
+        with connect() as con:
+            from backend.store import get_record
+            detected = get_record(con, record['id'])
+            detected['range_evidence'] = {'status': 'verified', 'timestamp': 130, 'high_timestamp': 52}
+            save(con, detected)
         after = client.get(path).raise_for_status().json()
         assert after['range_confirmed'] and after['conclusion'] == '校验有效'
         assert after['readings'] == before['readings']
         assert after['review_token'] != before['review_token']
 
-        client.put(path + '/notes', json=checks | {'range_confirmed': False}).raise_for_status()
-        revoked = client.get(path).raise_for_status().json()
-        assert not revoked['range_confirmed'] and revoked['conclusion'] == '过程无效'
-        assert assessment_issues(revoked) == ['量程操作尚未确认']
+        assert client.put(path + '/notes', json=checks | {'range_confirmed': False}).status_code == 400
+        assert assessment_issues(client.get(path).raise_for_status().json()) == []
+
+
+def test_range_video_requires_sustained_marker_after_high_range():
+    from backend.range_video import RangeObserver
+
+    def line(text, left, top, width, height):
+        return {'text': text, 'confidence': .95,
+                'box': [[left, top], [left + width, top],
+                        [left + width, top + height], [left, top + height]]}
+
+    def display(value, unit, marker=None):
+        lines = [line(value, 111, 23, 210, 60)]
+        if marker is not None:
+            lines.append(line(marker, 135, 88, 25, 16))
+        return {'parsed': (value, unit), 'confidence': .95, 'lines': lines}
+
+    observer = RangeObserver()
+    for t in (0, .5, 1):
+        observer.observe(t, display('20000.1', 'mg', 'R1'))
+    assert observer.evidence()['status'] == 'not_found'
+    for t in (2, 2.5, 3):
+        observer.observe(t, display('100.0004', 'g'))
+    for t in (4, 4.5, 5):
+        observer.observe(t, display('20000.1', 'mg'))
+    assert observer.evidence()['status'] == 'not_found'
+    for t in (6, 7, 7.5):
+        observer.observe(t, display('20000.1', 'mg', 'R:'))
+    assert observer.evidence()['status'] == 'not_found'
+    observer.observe(8, display('20000.1', 'mg', 'R1'))
+    assert observer.evidence()['status'] == 'verified'
+    assert observer.evidence()['timestamp'] == 7
+
+
+def test_sartorius_lcd_recovers_only_visible_decimal_and_final_one():
+    import numpy as np
+    from backend.range_video import recover_decimal, recover_final_one
+
+    image = np.full((100, 330, 3), 180, dtype=np.uint8)
+    digits = {'text': '200002', 'box': [[50, 10], [260, 10], [260, 70], [50, 70]]}
+    assert recover_decimal(image, digits) is None
+    image[60:64, 120:125] = 30
+    assert recover_decimal(image, digits) == '20.0002'
+
+    digits = {'text': '2.000', 'box': [[80, 10], [240, 10], [240, 70], [80, 70]]}
+    assert recover_final_one(image, digits) is None
+    image[22:38, 252:258] = 30
+    image[42:58, 251:257] = 30
+    assert recover_final_one(image, digits) == '2.0001'
+    image[38:42, 244:260] = 30
+    assert recover_final_one(image, digits) is None
 
 
 def test_unit_visible_evidence_requires_the_weight_unit():
@@ -764,7 +818,7 @@ def test_operator_read_scope_and_blank_manual_evidence(monkeypatch):
     import backend.main as main
     import numpy as np
     monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),180,dtype=np.uint8))
-    monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'unknown'},'parsed':None,'confidence':0})
+    monkeypatch.setattr(main,'read_display',lambda *args,**kwargs:{'indicator':{'status':'unknown'},'parsed':None,'confidence':0})
     with TestClient(app) as c:
         login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'blank-proof');r['stability_policy']='circle_absent_v1'
@@ -1201,7 +1255,7 @@ def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,d
     import numpy as np
     frame=np.zeros((240,320,3),dtype=np.uint8) if dark else np.tile(np.arange(320,dtype=np.uint8),(240,1))[:,:,None].repeat(3,axis=2)
     monkeypatch.setattr(main,'frame_at',lambda *a:frame)
-    monkeypatch.setattr(main,'read_display',lambda *a:{'indicator':{'status':'absent'},'parsed':('200','g'),'confidence':.99})
+    monkeypatch.setattr(main,'read_display',lambda *args,**kwargs:{'indicator':{'status':'absent'},'parsed':('200','g'),'confidence':.99})
     with TestClient(app) as c:
         login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=make_record(b,'proof-boundary-'+str(dark));r['roi']=[0,0,1,1]

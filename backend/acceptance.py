@@ -1,7 +1,7 @@
 """自动采纳有完整稳定证据的示值，保留人工修正及来源，不冒充人工确认。"""
 from collections import Counter
 from math import isfinite
-from backend.domain import grams, stability_mode, stable_indicator_status, expected_slots
+from backend.domain import grams, stability_mode, stable_indicator_status, expected_slots, range_operation_confirmed
 
 POLICY='stable_ocr_v1'
 
@@ -58,5 +58,5 @@ def auto_accept_readings(record):
             accepted+=1
         elif row.get('confirmation_source')=='automatic':
             row.pop('confirmation_source',None);row.pop('confirmation_policy',None)
-    record['automatic_verification']={'policy':POLICY,'accepted':accepted,'total':len(rows),'ambiguous_candidates':not unambiguous,'range_review_required':bool(record['balance']['dual'])}
+    record['automatic_verification']={'policy':POLICY,'accepted':accepted,'total':len(rows),'ambiguous_candidates':not unambiguous,'range_review_required':not range_operation_confirmed(record)}
     return record['automatic_verification']

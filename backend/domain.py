@@ -29,6 +29,8 @@ def expected_slots(balance):
 def range_operation_confirmed(record):
     if not record['balance'].get('dual'):
         return True
+    if 'range_evidence' in record:
+        return record['range_evidence'].get('status') == 'verified'
     if 'range_confirmed' in record:
         return bool(record['range_confirmed'])
     rows = record.get('readings', [])
@@ -76,7 +78,8 @@ def assessment_issues(record):
         issues.append('该天平尚未关联校验方案，请先在基础资料中配置')
         return issues
     if not range_operation_confirmed(record):
-        issues.append('量程操作尚未确认')
+        issues.append('当前天平尚无视频量程识别方案' if record.get('range_evidence', {}).get('status') == 'unsupported'
+                      else '视频未确认双量程切换')
     rows=record.get('readings',[])
     for i in range(3):
         for j in range(1,record['balance']['rules'][i].get('repeats',3)+1):

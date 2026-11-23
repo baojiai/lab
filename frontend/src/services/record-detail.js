@@ -188,9 +188,6 @@ export function mountRecordDetail(root, id, ui) {
             '内部校正是否通过',
             `<select name="internal">${['是', '否', 'NA', '未确认'].map((v) => `<option ${r.checks.internal === v ? 'selected' : ''}>${v}</option>`).join('')}</select>`
           ) +
-          (r.balance.dual
-            ? `<label><input type="checkbox" name="range_confirmed" ${r.range_confirmed ? 'checked' : ''}>已核对本次校验的双量程切换</label>`
-            : '') +
           field('备注', `<textarea name="notes">${esc(r.notes)}</textarea>`),
         async (fd) => {
           await api(`/records/${r.id}/notes`, 'PUT', {
@@ -198,13 +195,16 @@ export function mountRecordDetail(root, id, ui) {
             clean: fd.has('clean'),
             level: fd.has('level'),
             internal: fd.get('internal'),
-            range_confirmed: r.balance.dual ? fd.has('range_confirmed') : null,
           });
           await navigate('detail', r.id);
           toast(r.status === 'pending' ? '修改已保存，仍在待复核列表中' : '核对结果已保存');
         }
       )
     );
+    on('[data-action="retry-video"]', 'click', async () => {
+      await api(`/records/${r.id}/analyze`, 'POST', { roi: r.roi, retry: true });
+      await navigate('detail', r.id);
+    });
     on('[data-action="submit"]', 'click', async () => {
       if (
         !confirm(

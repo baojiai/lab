@@ -4,12 +4,14 @@ import cv2
 from backend.store import connect,get_record,save,audit,DATA,now
 from backend.domain import StableCollector,grams,stability_mode,stable_indicator_status
 from backend.acceptance import auto_accept_readings
+from backend.range_video import supported as supports_range_video
 
 def review_stability(ident):
     from backend.vision import frame_at,crop,read_display,detect
     try:
         with connect() as con:r=get_record(con,ident)
         mode=stability_mode(r['balance']);stable_status=stable_indicator_status(mode)
+        sartorius=supports_range_video(r['balance'])
         before=copy.deepcopy(r['readings']);updated=copy.deepcopy(before);verified=0
         for index,row in enumerate(updated):
             collector=StableCollector();found=None
@@ -22,7 +24,7 @@ def review_stability(ident):
                     collector.feed(t,None)
                     continue
                 patch=crop(frame,roi)
-                result=read_display(patch,mode);parsed=result['parsed']
+                result=read_display(patch,mode,sartorius=sartorius);parsed=result['parsed']
                 gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
                 readable=float(gray.mean())>25 and float(gray.std())>8
                 # 只复查当前记录值对应的同一次称量，不用其他读数代替原值。
