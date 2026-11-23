@@ -1253,6 +1253,36 @@ def test_paged_records_keep_operator_scope_and_omit_large_diagnostics():
         assert c.put('/api/backups',json={'enabled':True,'interval_hours':0}).status_code==422
 
 
+def test_record_list_orders_by_calibration_then_upload_before_pagination():
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code']=='TP001')
+        fixtures = [
+            ('new-calibration', '2090-07-04 15:30', '2090-08-01T12:00:00+08:00'),
+            ('earlier-calibration', '2090-07-04T14:30', '2090-08-03T12:00:00+08:00'),
+            ('later-upload', '2090-07-03', '2090-08-02T11:00:00+08:00'),
+            ('earlier-upload', '2090-07-03', '2090-08-02T12:00:00+10:00'),
+            ('old-calibration', '2090-07-02', '2090-08-04T12:00:00+08:00'),
+            ('unknown-calibration', None, '2090-08-05T12:00:00+08:00'),
+        ]
+        with connect() as con:
+            for ident, calibration, uploaded in fixtures:
+                record = make_record(balance, f'calibration-order-{ident}')
+                record.update(operator_name='日期排序测试', captured_at='2089-01-01' if calibration else '',
+                              imported_at=uploaded, speech={'candidates':[{'datetime':calibration}]} if calibration else {})
+                save(con, record)
+        expected = [f'calibration-order-{ident}' for ident, _, _ in fixtures]
+        params = {'operator':'日期排序测试', 'summary':'true'}
+        rows = client.get('/api/records', params=params).raise_for_status().json()
+        assert [row['id'] for row in rows] == expected
+        for offset in range(0, len(expected), 2):
+            page = client.get('/api/records', params=params | {
+                'paginated':'true', 'limit':2, 'offset':offset
+            }).raise_for_status().json()
+            assert page['total'] == len(expected)
+            assert [row['id'] for row in page['items']] == expected[offset:offset+2]
+
+
 def test_record_date_filters_use_video_time_and_preserve_original_timestamps():
     with TestClient(app) as c:
         login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')

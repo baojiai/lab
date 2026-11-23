@@ -463,7 +463,14 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
         con.create_function('video_time',3,sqlite_calibration_time,deterministic=True)
         from backend.numbering import record_number
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
-        query=f'SELECT {expression} AS body,{video_time} AS calibration_time,{RECORD_ANALYSIS_SQL} AS analysis_pending,(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'+where+' ORDER BY rowid DESC'
+        query=(
+            f'SELECT {expression} AS body,{video_time} AS calibration_time,'
+            f'{RECORD_ANALYSIS_SQL} AS analysis_pending,'
+            '(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'
+            + where
+            + " ORDER BY replace(calibration_time,' ','T') DESC, julianday(json_extract(body,'$.imported_at')) DESC,"
+              " number DESC, records.id DESC"
+        )
         rows=[]
         for row in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else [])):
             item=json.loads(row['body'])
