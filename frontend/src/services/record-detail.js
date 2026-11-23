@@ -39,10 +39,10 @@ export function mountRecordDetail(root, id, ui) {
     const r = await api('/records/' + id);
     if (route !== 'detail' || selected !== id) return;
     const active =
-      r.status === 'analyzing'
-        ? r
-        : r.identity_ocr?.status === 'running'
-          ? r.identity_ocr
+      r.identity_ocr?.status === 'running'
+        ? r.identity_ocr
+        : r.status === 'analyzing'
+          ? r
           : r.speech?.status === 'running'
             ? r.speech
             : r.stability_review?.status === 'running'
