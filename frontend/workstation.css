@@ -53,7 +53,7 @@ h1{font-size:24px;letter-spacing:0;margin-bottom:7px}h2{font-size:16px}small,.mu
 .upload-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 28px;margin-bottom:24px;align-items:start}
 .upload-fields .field{margin:0;min-width:0}
 .upload-fields input,.upload-fields select{font-size:15px;min-height:44px}
-.upload-entry label:has(input[type=checkbox]){display:flex;align-items:baseline;gap:6px;margin:0}
+.upload-entry label:has(input[type=checkbox]){margin:0}
 .upload-entry .section-note{font-size:14px}
 @media(max-width:800px){.shooting-requirements{grid-template-columns:1fr;gap:20px}.upload-fields{grid-template-columns:1fr}.upload-layout .panel-head,.upload-layout .panel-body{padding:18px}.upload-entry .upload-zone{padding:18px 14px}}
 @media(max-width:800px){.upload-guide .panel-head{padding:12px 16px 0}.upload-guide .panel-body{padding:12px 16px 14px}.shooting-requirements{gap:14px}}

@@ -71,6 +71,19 @@ label {
   color: #52687a;
   line-height: 1.5;
 }
+label:has(> input:is([type='checkbox'], [type='radio'])) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+input:is([type='checkbox'], [type='radio']) {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  margin: calc(0.75em - 8px) 0 0;
+}
 h1 {
   font-size: 24px;
   letter-spacing: 0;
