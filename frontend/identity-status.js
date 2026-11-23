@@ -11,8 +11,9 @@ export function identityPanel(r,edit,ui){
 export function instrumentChecksPanel(r,edit,{panel,esc,btn,date}){
  const checks=r.checks||{};
  const items=[['天平清洁',!!checks.clean,checks.clean?'已确认清洁':'尚未确认'],['水平调节',!!checks.level,checks.level?'已确认水平':'尚未确认'],['内部校正',['是','NA'].includes(checks.internal),checks.internal==='是'?'已通过':checks.internal==='NA'?'不适用 NA':checks.internal==='否'?'未通过':'尚未确认']];
+ if(r.balance.dual)items.push(['双量程切换',r.range_confirmed,r.range_confirmed?'已确认':'尚未确认']);
  const complete=items.every(x=>x[1]);
- return panel('仪器状态确认',`<div class="panel-body"><div class="instrument-checks">${items.map(([name,ready,label])=>`<div class="instrument-check ${ready?'ready':'needs-attention'}"><strong>${ready?'✓':'!'} ${name}</strong><span>${esc(label)}</span></div>`).join('')}</div>${edit?`<div class="actions">${btn('核对清洁、水平与校正','notes','primary')}</div>`:''}<p class="section-note">备注：${esc(r.notes||'无')}</p>${r.checks_confirmation?`<p class="section-note">确认人：${esc(r.checks_confirmation.name)} · ${date(r.checks_confirmation.at)}</p>`:''}</div>`,`<span class="tag ${complete?'':'red'}">${complete?'已完整确认':'尚未完整确认'}</span>`);
+ return panel('仪器状态确认',`<div class="panel-body"><div class="instrument-checks${r.balance.dual ? ' has-range-check' : ''}">${items.map(([name,ready,label])=>`<div class="instrument-check ${ready?'ready':'needs-attention'}"><strong>${ready?'✓':'!'} ${name}</strong><span>${esc(label)}</span></div>`).join('')}</div>${edit?`<div class="actions">${btn('核对清洁、水平与校正','notes','primary')}</div>`:''}<p class="section-note">备注：${esc(r.notes||'无')}</p>${r.checks_confirmation?`<p class="section-note">确认人：${esc(r.checks_confirmation.name)} · ${date(r.checks_confirmation.at)}</p>`:''}</div>`,`<span class="tag ${complete?'':'red'}">${complete?'已完整确认':'尚未完整确认'}</span>`);
 }
 
 export function bindIdentityOcr(r,ui){

@@ -1085,6 +1085,11 @@ dialog label {
     font-size: 22px;
   }
 }
+@media (min-width: 801px) {
+  .detail-instrument .instrument-checks.has-range-check {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

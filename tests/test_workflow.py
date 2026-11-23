@@ -628,6 +628,37 @@ def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
     for row in r['readings']:row['range_confirmed']=False
     assert auto_accept_readings(r)['accepted']==9 and assess(r)=='过程无效'
 
+def test_double_range_confirmation_is_independent_of_reading_status():
+    from backend.domain import assessment_issues
+
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP002')
+        record = make_record(balance, 'range-confirmation')
+        assert assess(record) == '校验有效'  # Legacy per-reading confirmations still count.
+        for row in record['readings']:
+            row['range_confirmed'] = False
+        with connect() as con:
+            save(con, record)
+        path = '/api/records/range-confirmation'
+        before = client.get(path).raise_for_status().json()
+        assert before['assessment_issues'] == ['量程操作尚未确认']
+        assert all(status['state'] == 'confirmed' for status in before['reading_statuses'])
+        assert not before['range_confirmed'] and before['conclusion'] == '过程无效'
+
+        checks = {'notes': '无', 'clean': True, 'level': True, 'internal': '是'}
+        client.put(path + '/notes', json=checks | {'range_confirmed': True}).raise_for_status()
+        after = client.get(path).raise_for_status().json()
+        assert after['range_confirmed'] and after['conclusion'] == '校验有效'
+        assert after['readings'] == before['readings']
+        assert after['review_token'] != before['review_token']
+
+        client.put(path + '/notes', json=checks | {'range_confirmed': False}).raise_for_status()
+        revoked = client.get(path).raise_for_status().json()
+        assert not revoked['range_confirmed'] and revoked['conclusion'] == '过程无效'
+        assert assessment_issues(revoked) == ['量程操作尚未确认']
+
+
 def test_unit_visible_evidence_requires_the_weight_unit():
     from backend.acceptance import auto_accept_readings
     with TestClient(app) as client:

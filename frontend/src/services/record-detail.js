@@ -188,8 +188,8 @@ export function mountRecordDetail(root, id, ui) {
             '内部校正是否通过',
             `<select name="internal">${['是', '否', 'NA', '未确认'].map((v) => `<option ${r.checks.internal === v ? 'selected' : ''}>${v}</option>`).join('')}</select>`
           ) +
-          (r.balance.dual && r.readings.length
-            ? `<label><input type="checkbox" name="range_confirmed" ${r.readings.every((x) => x.range_confirmed) ? 'checked' : ''}>已核对表内所有称量的量程操作</label>`
+          (r.balance.dual
+            ? `<label><input type="checkbox" name="range_confirmed" ${r.range_confirmed ? 'checked' : ''}>已核对本次校验的双量程切换</label>`
             : '') +
           field('备注', `<textarea name="notes">${esc(r.notes)}</textarea>`),
         async (fd) => {
@@ -198,7 +198,7 @@ export function mountRecordDetail(root, id, ui) {
             clean: fd.has('clean'),
             level: fd.has('level'),
             internal: fd.get('internal'),
-            range_confirmed: fd.has('range_confirmed') ? true : null,
+            range_confirmed: r.balance.dual ? fd.has('range_confirmed') : null,
           });
           await navigate('detail', r.id);
           toast(r.status === 'pending' ? '修改已保存，仍在待复核列表中' : '核对结果已保存');
@@ -262,7 +262,7 @@ export function mountRecordDetail(root, id, ui) {
         '选择视频证据',
         `<select name="candidate_id" required><option value="">请选择证据</option>${available.map((c) => `<option value="${c.id}" ${x?.candidate_id === c.id ? 'selected' : ''}>${c.timestamp.toFixed(1)}秒 · ${esc(c.value ? c.value + c.unit : c.source)}</option>`).join('')}</select>`
       ) +
-        `<div class="grid2">${field('当前确认示值', `<input name="value" value="${esc(x?.value || '')}" required inputmode="decimal">`)}${field('实际显示单位', `<select name="unit"><option ${x?.unit === 'g' ? 'selected' : ''}>g</option><option ${x?.unit === 'mg' ? 'selected' : ''}>mg</option></select>`)}</div><label><input type="checkbox" name="evidence_confirmed" required>已播放视频，确认本次称量存在且示值稳定</label><label><input type="checkbox" name="instrument_stability_confirmed" required>已确认${r.balance.stability_indicator === 'unit_visible' ? '屏幕显示重量单位' : '左上方圆圈消失'}，且读数保持稳定至少2秒</label>${r.balance.dual ? `<label><input type="checkbox" name="range_confirmed" ${x?.range_confirmed ? 'checked' : ''}>已核对量程为 ${esc(r.balance.rules[i].range)}</label>` : ''}` +
+        `<div class="grid2">${field('当前确认示值', `<input name="value" value="${esc(x?.value || '')}" required inputmode="decimal">`)}${field('实际显示单位', `<select name="unit"><option ${x?.unit === 'g' ? 'selected' : ''}>g</option><option ${x?.unit === 'mg' ? 'selected' : ''}>mg</option></select>`)}</div><label><input type="checkbox" name="evidence_confirmed" required>已播放视频，确认本次称量存在且示值稳定</label><label><input type="checkbox" name="instrument_stability_confirmed" required>已确认${r.balance.stability_indicator === 'unit_visible' ? '屏幕显示重量单位' : '左上方圆圈消失'}，且读数保持稳定至少2秒</label>` +
         field(
           '确认依据 / 修改原因',
           '<textarea name="reason" minlength="3" required placeholder="描述视频中实际读数与核对依据"></textarea>'
@@ -273,7 +273,6 @@ export function mountRecordDetail(root, id, ui) {
         b.repeat = j;
         b.evidence_confirmed = fd.has('evidence_confirmed');
         b.instrument_stability_confirmed = fd.has('instrument_stability_confirmed');
-        b.range_confirmed = fd.has('range_confirmed');
         await api(`/records/${r.id}/reading`, 'PUT', b);
         await navigate('detail', r.id);
       }

@@ -26,6 +26,14 @@ def parse_reading(text):
 def expected_slots(balance):
     return {(i,j) for i,rule in enumerate(balance['rules']) for j in range(1,rule.get('repeats',3)+1)}
 
+def range_operation_confirmed(record):
+    if not record['balance'].get('dual'):
+        return True
+    if 'range_confirmed' in record:
+        return bool(record['range_confirmed'])
+    rows = record.get('readings', [])
+    return bool(rows) and all(row.get('range_confirmed') for row in rows)
+
 def assess(record):
     if record.get('identity_status') == 'mismatch':
         return '身份不一致'
@@ -34,6 +42,8 @@ def assess(record):
     if len(record['balance'].get('rules',[]))!=3 or not record['balance'].get('weight_group'):return '过程无效'
     checks=record.get('checks',{})
     if not checks.get('clean') or not checks.get('level') or checks.get('internal') not in ('是','NA'):
+        return '过程无效'
+    if not range_operation_confirmed(record):
         return '过程无效'
     rows = record['readings']
     expected = expected_slots(record['balance'])
@@ -45,7 +55,7 @@ def assess(record):
         if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):return '过程无效'
         if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') !='verified':
             return '过程无效'
-        if not row.get('confirmed') or not row.get('evidence_confirmed') or not row.get('range_confirmed'):
+        if not row.get('confirmed') or not row.get('evidence_confirmed'):
             return '过程无效'
         val = grams(row['value'], row['unit'])
         if val == 0:
@@ -65,6 +75,8 @@ def assessment_issues(record):
     if len(record['balance'].get('rules',[]))!=3:
         issues.append('该天平尚未关联校验方案，请先在基础资料中配置')
         return issues
+    if not range_operation_confirmed(record):
+        issues.append('量程操作尚未确认')
     rows=record.get('readings',[])
     for i in range(3):
         for j in range(1,record['balance']['rules'][i].get('repeats',3)+1):
@@ -75,7 +87,6 @@ def assessment_issues(record):
             if x.get('speech_evidence',{}).get('status')=='conflict' and not x.get('speech_reviewed'):issues.append(label+'与语音报次或砝码质量不一致，请回听并按原视频核对')
             if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') !='verified':issues.append(label+'缺少有效稳定窗口')
             if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
-            if not x.get('range_confirmed'):issues.append(label+'需核对双量程切换')
             value=grams(x['value'],x['unit']);rule=record['balance']['rules'][i]
             if value==0:issues.append(label+'为空载零值')
             elif value<Decimal(rule['lower']):issues.append(f"{label}：{value}g 低于下限 {rule['lower']}g（允许 {rule['lower']}～{rule['upper']}g），视频 {x['timestamp']:.1f} 秒")
@@ -96,7 +107,6 @@ def reading_status(record,rule_index,repeat):
     elif value>Decimal(rule['upper']):reasons.append(f"超出上限 {rule['upper']} g")
     if not row.get('confirmed'):reasons.append('尚未确认，请核对原视频')
     if not row.get('evidence_confirmed'):reasons.append('称量证据尚未确认')
-    if not row.get('range_confirmed'):reasons.append('量程操作尚未确认')
     if record.get('stability_policy') and row.get('stability_evidence',{}).get('status')!='verified':reasons.append('稳定窗口尚未通过验证')
     if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):reasons.append('语音报次或砝码质量不一致，需回听核对')
     label=('已确认 · 读数超限' if row.get('confirmed') else '读数超限 · 待确认') if out_of_range else ('待处理' if reasons else '已确认 · 范围内')

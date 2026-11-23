@@ -18,7 +18,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 import cv2
 from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify, canonical_code, public_user
-from backend.domain import grams, assess, assessment_issues, reading_status, stability_mode, stable_indicator_status
+from backend.domain import grams, assess, assessment_issues, reading_status, range_operation_confirmed, stability_mode, stable_indicator_status
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.stability_review import review_stability
 from backend.shooting_date import camera_date, shooting_evidence, shooting_date
@@ -474,6 +474,7 @@ def detail(ident:str,u=Depends(current)):
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
         r['assessment_issues']=assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
+        r['range_confirmed'] = range_operation_confirmed(r)
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
 
@@ -589,6 +590,8 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
             r.setdefault('analysis_history',[]).append({k:r.get(k) for k in ('analyzed_at','balance','roi','cards','candidates','readings','ocr_diagnostics','ocr_warnings','stage','stability_policy')})
         if updated_balance!=r['balance']:
             audit(con,u,'重新分析时更新天平资料',ident,{'before':r['balance'],'after':updated_balance})
+            if updated_balance.get('dual') and updated_balance.get('rules') != r['balance'].get('rules'):
+                r['range_confirmed'] = False
             r['balance']=updated_balance
             r['weight_group_snapshot']=assigned_group(con,updated_balance,fail)
         r.update(status='analyzing',roi=body.roi,progress=0,stage='等待识别',analyzed_at=now())
@@ -679,7 +682,7 @@ class ReadingInput(BaseModel):
     value:str
     unit:Literal['g','mg']
     evidence_confirmed:bool
-    range_confirmed:bool=False
+    range_confirmed:bool|None=None
     reason:str=Field(min_length=3,max_length=500)
     instrument_stability_confirmed:bool=False
 
@@ -734,7 +737,8 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
-        updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,speech_reviewed=True,speech_evidence=(old.get('speech_evidence') or {}) if old else {},confirmed=True,evidence_confirmed=True,range_confirmed=body.range_confirmed if r['balance']['dual'] else True)
+        legacy_range = body.range_confirmed if body.range_confirmed is not None else bool(old and old.get('range_confirmed'))
+        updated=dict(rule_index=body.rule_index,repeat=body.repeat,candidate_id=c['id'],value=body.value,unit=body.unit,timestamp=c['timestamp'],grams=str(val),original=old['original'] if old else c.copy(),stability_evidence=stability,speech_reviewed=True,speech_evidence=(old.get('speech_evidence') or {}) if old else {},confirmed=True,evidence_confirmed=True,range_confirmed=legacy_range if r['balance']['dual'] else True)
         if old: r['readings'].remove(old)
         r['readings'].append(updated); save(con,r)
         audit(con,u,'确认或修正示值',ident,{'before':old,'after':updated,'reason':body.reason})
@@ -776,7 +780,7 @@ def notes(ident:str,body:Notes,u=Depends(current)):
         r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
         r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
         if r['balance']['dual'] and body.range_confirmed is not None:
-            for row in r['readings']:row['range_confirmed']=body.range_confirmed
+            r['range_confirmed'] = body.range_confirmed
         save(con,r); audit(con,u,'确认仪器状态与备注',ident,body.model_dump())
     return r
 
