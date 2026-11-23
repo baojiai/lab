@@ -1,6 +1,6 @@
 import copy
 
-from backend.speech_calls import associate_calls
+from backend.speech_calls import align_partial_repeats, associate_calls
 
 
 def sample():
@@ -44,6 +44,19 @@ def test_manual_speech_review_and_locked_record_are_preserved():
     r=sample();row=r['readings'][1];row.update(speech_reviewed=True,speech_evidence={'status':'conflict','repeat':1})
     before=copy.deepcopy(row);associate_calls(r);assert row==before
     r=sample();r['status']='reviewed';before=copy.deepcopy(r);associate_calls(r);assert r==before
+
+
+def test_missing_second_reading_keeps_third_reading_in_third_slot():
+    record=sample()
+    record['range_evidence']={'method':'sartorius_r1','status':'not_found'}
+    record['speech']['status']='completed'
+    record['readings'].pop(1)
+    for index,row in enumerate(record['readings'],1):
+        row.update(candidate_id=f'auto-{index}', repeat=index, confirmed=False)
+    associate_calls(record)
+    align_partial_repeats(record)
+    assert [row['repeat'] for row in record['readings']]==[1,3]
+    assert all(row['speech_evidence']['status']=='matched' for row in record['readings'])
 def test_split_mass_uses_adjacent_number_and_never_reuses_old_group():
     from backend.speech_calls import extract_calls
     segments = [

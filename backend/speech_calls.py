@@ -54,3 +54,33 @@ def associate_calls(record):
         conflict=call['repeat']!=row['repeat'] or (call['mass_g'] is not None and grams(call['mass_g'],'g')!=grams(expected,'g'))
         row['speech_evidence']=dict(call,status='conflict' if conflict else 'matched')
         if conflict and not row.get('speech_reviewed'):row['confirmed']=False
+
+
+def align_partial_repeats(record):
+    """Place incomplete automatic groups only when video and spoken calls align."""
+    if record.get('status')=='reviewed' or record.get('range_evidence',{}).get('method')!='sartorius_r1':
+        return
+    if record.get('speech',{}).get('status')!='completed':
+        return
+    changed=False
+    for index,rule in enumerate(record['balance']['rules']):
+        rows=sorted((row for row in record['readings'] if row['rule_index']==index),
+                    key=lambda row:row['timestamp'])
+        total=rule.get('repeats',3)
+        if not 0<len(rows)<total:
+            continue
+        if any(row.get('confirmed') or row.get('speech_reviewed')
+               or not row.get('candidate_id','').startswith('auto-') for row in rows):
+            continue
+        spoken=[row.get('speech_evidence',{}) for row in rows]
+        if any(call.get('mass_g') is None or grams(call['mass_g'],'g')!=grams(rule['nominal'],'g')
+               or not -5<=row['timestamp']-call['timestamp']<=12 for row,call in zip(rows,spoken)):
+            continue
+        repeats=[call['repeat'] for call in spoken]
+        if repeats!=sorted(set(repeats)) or not 1<=repeats[0]<=repeats[-1]<=total:
+            continue
+        for row,repeat in zip(rows,repeats):
+            changed |= row['repeat']!=repeat
+            row['repeat']=repeat
+    if changed:
+        associate_calls(record)

@@ -712,6 +712,13 @@ def test_sartorius_lcd_recovers_only_visible_decimal_and_final_one():
     image[38:42, 244:260] = 30
     assert recover_final_one(image, digits) is None
 
+    def line(text, x, y, w, h):
+        return {'text': text, 'confidence': .92, 'box': [[x,y],[x+w,y],[x+w,y+h],[x,y+h]]}
+
+    lines = [line('2.000', 100, 20, 140, 60), line('1', 250, 30, 8, 38), line('g', 320, 45, 18, 24)]
+    assert reading_from_lines(lines) == (None, 0)
+    assert reading_from_lines(lines, prefer_display=True) == (('2.000', 'g'), .92)
+
 
 def test_unit_visible_evidence_requires_the_weight_unit():
     from backend.acceptance import auto_accept_readings

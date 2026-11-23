@@ -53,13 +53,13 @@ def read_display(image, mode='circle_absent', *, sartorius=False):
     # 正向拍摄的天平屏幕无需纠正文字方向，七段数字容易被误旋转 180°。
     lines=ocr(image,auto_rotate=False)
     overlap=.45 if mode=='unit_visible' else .15
-    parsed,confidence=reading_from_lines(lines,max_overlap=overlap)
+    parsed,confidence=reading_from_lines(lines,max_overlap=overlap,prefer_display=sartorius)
     unit_recovered=False
     if sartorius and (not valid_sartorius_reading(parsed) or confidence<.8):
         gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
         contrast=cv2.cvtColor(cv2.createCLAHE(clipLimit=2).apply(gray),cv2.COLOR_GRAY2BGR)
         alternate=ocr(contrast,auto_rotate=False)
-        recovered,score=reading_from_lines(alternate,max_overlap=overlap)
+        recovered,score=reading_from_lines(alternate,max_overlap=overlap,prefer_display=True)
         if valid_sartorius_reading(recovered):
             if valid_sartorius_reading(parsed) and parsed!=recovered:
                 return {'lines':lines,'parsed':None,'confidence':0,'unit_recovered':False,
@@ -73,7 +73,7 @@ def read_display(image, mode='circle_absent', *, sartorius=False):
             x1,x2,y2=int(w*.05),int(w*.94),int(h*.77)
             if x2>x1 and y2>0:
                 tighter=ocr(image[:y2,x1:x2],auto_rotate=False)
-                recovered,score=reading_from_lines(tighter,max_overlap=.45)
+                recovered,score=reading_from_lines(tighter,max_overlap=.45,prefer_display=sartorius)
                 if (recovered and score>=.8 and recovered[0]==main['text'].strip()
                     and (not sartorius or valid_sartorius_reading(recovered))):
                     parsed,confidence=recovered,score
@@ -164,7 +164,7 @@ def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sart
         unloaded_hint=bool(value and score>=.9 and float(value[0])==0) or (not value and is_unitless_zero(lines))
     return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'unloaded_hint':unloaded_hint,'timing':{'cards':card_seconds,'display':perf_counter()-started}}
 
-def reading_from_lines(lines, *, max_overlap=.15):
+def reading_from_lines(lines, *, max_overlap=.15, prefer_display=False):
     """单位可能是独立OCR框：只合并同行、右侧且相邻的数值与单位。"""
     values=[]
     for line in lines:
@@ -184,6 +184,13 @@ def reading_from_lines(lines, *, max_overlap=.15):
                 units.append(unit)
         if len(units)==1:
             values.append(((line['text'].strip(),units[0]['text'].strip().lower()),min(line['confidence'],units[0]['confidence'])))
+    if len(values)>1 and prefer_display:
+        from backend.stability import number_line
+        main=number_line(lines)
+        if main:
+            # 末位 1 可能成为独立的小框，不能和单位组成另一条称量。
+            units=[line for line in lines if line['text'].strip().lower() in ('g','mg')]
+            return reading_from_lines([main,*units],max_overlap=max_overlap)
     return values[0] if len(values)==1 else (None,0)
 
 def frame_at(path, timestamp):
