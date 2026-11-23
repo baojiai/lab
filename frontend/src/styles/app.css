@@ -700,6 +700,18 @@ dialog label {
   top: 12px;
   right: 12px;
 }
+.record-failure-dialog h2 {
+  color: #a2343c;
+}
+.record-failure-dialog ul {
+  margin: 0;
+  padding-inline-start: 1.4em;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.record-failure-dialog li + li {
+  margin-top: 0.35em;
+}
 #toast {
   font-size: 13px;
   border-radius: 6px;

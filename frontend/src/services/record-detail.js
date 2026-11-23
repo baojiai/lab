@@ -5,6 +5,8 @@ import { verificationPanel } from '../../verification.js';
 import { openRoiDialog } from '../../roi.js';
 import { minuteTime } from '../../record-time.js';
 import { statuses } from '../services/state.js';
+let lastFailure;
+
 export function mountRecordDetail(root, id, ui) {
   let active = true,
     route = 'detail',
@@ -33,10 +35,72 @@ export function mountRecordDetail(root, id, ui) {
   function roiDialog(r) {
     openRoiDialog(r, { $, modal, api, navigate, on, esc });
   }
+  function showFailure(title, reasons, event) {
+    const key = JSON.stringify([id, title, event]);
+    if (key === lastFailure) return;
+    lastFailure = key;
+    root.insertAdjacentHTML(
+      'beforeend',
+      `<dialog class="record-failure-dialog" role="alertdialog" aria-labelledby="record-failure-title" aria-describedby="record-failure-reasons">
+        <form method="dialog">
+          <button type="submit" class="dialog-close" aria-label="关闭弹窗">×</button>
+          <h2 id="record-failure-title" tabindex="-1" autofocus>${esc(title)}</h2>
+          <ul id="record-failure-reasons">${reasons.map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>
+          <div class="dialog-footer"><button class="primary">知道了</button></div>
+        </form>
+      </dialog>`
+    );
+    const dialog = root.querySelector('.record-failure-dialog');
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.showModal();
+  }
+  function showRecordFailure(r) {
+    const issues = r.assessment_issues || [];
+    const failingTasks = [
+      ['编号识别', r.identity_ocr],
+      ['语音识别', r.speech],
+      ['稳定取点复查', r.stability_review],
+    ].filter(([, task]) => task?.status === 'failed');
+    const taskReasons = failingTasks.map(([label, task]) => task.message || label + '失败');
+    if (r.status === 'failed') {
+      showFailure('视频分析失败', [...new Set([r.stage || '未能完成视频分析', ...taskReasons])], r.analyzed_at);
+    } else if (
+      r.conclusion === '身份不一致' ||
+      (['confirming', 'returned', 'pending', 'reviewed'].includes(r.status) &&
+        ['过程无效', '天平异常'].includes(r.conclusion))
+    ) {
+      const reasons = [...new Set([...issues, ...(r.ocr_warnings || []), ...taskReasons])];
+      showFailure(
+        '校验未通过 · ' + r.conclusion,
+        reasons.length ? reasons : [r.conclusion],
+        r.analyzed_at
+      );
+    } else if (taskReasons.length) {
+      showFailure('视频识别异常', taskReasons, taskReasons);
+    } else {
+      lastFailure = undefined;
+    }
+  }
+  function showUnavailableRecord(error) {
+    root.innerHTML = panel(
+      '视频核验结果',
+      `<div class="panel-body" role="alert">${esc(error.message)}</div><div class="panel-body"><button data-back-records>返回校验记录</button></div>`
+    );
+    on('[data-back-records]', 'click', () => navigate('records'));
+    if (error.status === 409) showFailure('视频核验失败', [error.message], error.message);
+  }
   async function detailView() {
     clearInterval(timer);
     const id = selected;
-    const r = await api('/records/' + id);
+    let r;
+    try {
+      r = await api('/records/' + id);
+    } catch (error) {
+      if (route !== 'detail' || selected !== id) return;
+      if (error.status !== 409) throw error;
+      showUnavailableRecord(error);
+      return;
+    }
     if (route !== 'detail' || selected !== id) return;
     const active =
       r.identity_ocr?.status === 'running'
@@ -59,15 +123,8 @@ export function mountRecordDetail(root, id, ui) {
         () =>
           detailView().catch((error) => {
             if (!root.isConnected || route !== 'detail' || selected !== id) return;
-            if (error.status === 409 || error.status === 404) {
-              root.innerHTML = panel(
-                '视频核验结果',
-                `<div class="panel-body" role="alert">${esc(error.message)}</div><div class="panel-body"><button data-back-records>返回校验记录</button></div>`
-              );
-              on('[data-back-records]', 'click', () => navigate('records'));
-            } else {
-              toast(error.message);
-            }
+            if (error.status === 404) showUnavailableRecord(error);
+            else toast(error.message);
           }),
         2500
       );
@@ -268,6 +325,7 @@ export function mountRecordDetail(root, id, ui) {
       );
     bindIdentityOcr(r, { $, on, api, navigate });
     bindSpeech(r, edit, { $, on, download, formModal, field, api, navigate, esc });
+    showRecordFailure(r);
     if (
       r.status === 'analyzing' ||
       r.speech?.status === 'running' ||
