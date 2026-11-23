@@ -435,6 +435,12 @@ def signature_preview(u=Depends(current)):
     if not u['signature']: fail('尚未绑定电子签名',404)
     return FileResponse(DATA/'signatures'/u['signature'])
 
+RECORD_ANALYSIS_TASKS = ('speech', 'identity_ocr', 'stability_review')
+RECORD_ANALYSIS_SQL = '(' + ' OR '.join([
+    "json_extract(body,'$.status')='analyzing'",
+    *(f"COALESCE(json_extract(body,'$.{task}.status'),'')='running'" for task in RECORD_ANALYSIS_TASKS),
+]) + ')'
+
 @app.get('/api/records')
 def records(balance:str='',operator:str='',start:str='',end:str='',status:str='',conclusion:str='',paginated:bool=False,summary:bool=False,attention:bool=False,limit:int=Query(default=50,ge=1,le=200),offset:int=Query(default=0,ge=0),u=Depends(current)):
     from backend.record_time import sqlite_calibration_time
@@ -450,18 +456,20 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
     if start:clauses.append(f"substr({video_time},1,10)>=?");values.append(start)
     if end:clauses.append(f"substr({video_time},1,10)<=?");values.append(end)
     if attention:clauses.append("json_extract(body,'$.conclusion')<>'校验有效'")
+    if conclusion or attention:clauses.append('NOT '+RECORD_ANALYSIS_SQL)
     where=' WHERE '+' AND '.join(clauses) if clauses else ''
     expression="json_remove(body,'$.speech','$.ocr_diagnostics','$.candidates','$.cards','$.analysis_history','$.stability_history','$.identity_ocr_history')" if summary or paginated else 'body'
     with connect() as con:
         con.create_function('video_time',3,sqlite_calibration_time,deterministic=True)
         from backend.numbering import record_number
         total=con.execute('SELECT COUNT(*) FROM records'+where,values).fetchone()[0] if paginated else None
-        query=f'SELECT {expression} AS body,{video_time} AS calibration_time,(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'+where+' ORDER BY rowid DESC'
+        query=f'SELECT {expression} AS body,{video_time} AS calibration_time,{RECORD_ANALYSIS_SQL} AS analysis_pending,(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'+where+' ORDER BY rowid DESC'
         rows=[]
         for row in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else [])):
             item=json.loads(row['body'])
             number=None if item.get('identity_pending') else (f'JL-{row["number"]:06d}' if row['number'] is not None else record_number(con,item['id']))
-            rows.append(item|{'calibration_time':row['calibration_time'],'record_no':number})
+            rows.append(item|{'calibration_time':row['calibration_time'],'record_no':number,
+                              'analysis_pending':bool(row['analysis_pending'])})
         aliases=dict(con.execute('SELECT old_code,code FROM user_code_aliases').fetchall())
         for r in rows:r['operator_current_code']=aliases.get(r['operator'],r['operator'])
     return {'items':rows,'total':total,'limit':limit,'offset':offset} if paginated else rows
@@ -480,7 +488,9 @@ def detail(ident:str,u=Depends(current)):
         r.update(time_fields(r))
         r['shooting_date_evidence'] = shooting_evidence(r)
         r['audit']=[dict(x) for x in con.execute('SELECT * FROM audit WHERE target=? ORDER BY id',(ident,))]
-        r['assessment_issues']=assessment_issues(r)
+        r['analysis_pending'] = r['status']=='analyzing' or any(
+            r.get(task,{}).get('status')=='running' for task in RECORD_ANALYSIS_TASKS)
+        r['assessment_issues']=[] if r['analysis_pending'] else assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
         r['range_confirmed'] = range_operation_confirmed(r)
         r['can_review_range'] = (u['role']=='reviewer' and r['status']=='pending'

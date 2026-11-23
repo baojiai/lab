@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { state, refreshBusiness } from '../services/state.js';
+import { state, refreshBusiness, recordNeedsAttention } from '../services/state.js';
 import { api } from '../services/api.js';
 import { navigate } from '../services/navigation.js';
 import PageHeading from '../components/PageHeading.vue';
@@ -57,7 +57,7 @@ const stats = computed(() =>
           ['待复核', state.records.filter((r) => r.status === 'pending').length, 'pending'],
           [
             '需关注',
-            state.records.filter((r) => r.conclusion !== '校验有效').length,
+            state.records.filter(recordNeedsAttention).length,
             'records',
             'attention',
           ],

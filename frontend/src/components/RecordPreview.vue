@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import StatusTag from './StatusTag.vue';
 import { minuteTime } from '../../record-time.js';
 import { navigate } from '../services/navigation.js';
+import { recordConclusion } from '../services/state.js';
 const props = defineProps({ record: Object });
 const count = computed(() => props.record.readings.filter((r) => r.confirmed).length),
   total = computed(() => props.record.balance.rules.reduce((n, r) => n + (r.repeats || 3), 0));
@@ -30,9 +31,9 @@ const count = computed(() => props.record.readings.filter((r) => r.confirmed).le
         <dt>称量确认</dt>
         <dd>{{ count }} / {{ total }}</dd>
         <dt>当前结论</dt>
-        <dd><StatusTag :value="record.conclusion" /></dd>
+        <dd><StatusTag :value="recordConclusion(record)" /></dd>
       </dl>
-      <div v-if="record.assessment_issues?.length" class="preview-issues">
+      <div v-if="recordConclusion(record) !== '待判定' && record.assessment_issues?.length" class="preview-issues">
         <strong>当前需关注</strong>
         <ul>
           <li v-for="issue in record.assessment_issues.slice(0, 4)" :key="issue">{{ issue }}</li>

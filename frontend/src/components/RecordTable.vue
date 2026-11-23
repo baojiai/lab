@@ -2,6 +2,7 @@
 import StatusTag from './StatusTag.vue';
 import { minuteTime } from '../../record-time.js';
 import { navigate } from '../services/navigation.js';
+import { recordConclusion } from '../services/state.js';
 defineProps({ rows: { type: Array, default: () => [] }, selected: String, selectable: Boolean });
 defineEmits(['select']);
 const parts = (t) => minuteTime(t).split(' '),
@@ -59,7 +60,7 @@ const parts = (t) => minuteTime(t).split(' '),
             }}<small class="cell-secondary">{{ r.operator_current_code || r.operator }}</small>
           </td>
           <td>{{ r.readings.filter((x) => x.confirmed).length }} / {{ total(r) }} 次</td>
-          <td><StatusTag :value="r.conclusion" /></td>
+          <td><StatusTag :value="recordConclusion(r)" /></td>
           <td><StatusTag :value="r.status" /></td>
           <td><button :data-open="r.id" @click="navigate('detail', r.id)">核对</button></td>
         </tr>

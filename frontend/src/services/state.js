@@ -50,6 +50,10 @@ export function clearSession() {
   state.message = '';
 }
 export const roles = { admin: '管理员', operator: '检验人员', reviewer: '复核人员' };
+const recordAnalysisPending = (record) => record.status === 'analyzing' || record.analysis_pending;
+export const recordConclusion = (record) => (recordAnalysisPending(record) ? '待判定' : record.conclusion);
+export const recordNeedsAttention = (record) =>
+  !recordAnalysisPending(record) && record.conclusion !== '校验有效';
 export const statuses = {
   identity_pending: '待核对身份',
   confirming: '待确认',

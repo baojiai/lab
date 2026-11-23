@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { state, refreshBusiness, statuses } from '../services/state.js';
+import { state, refreshBusiness, statuses, recordNeedsAttention } from '../services/state.js';
 import { api } from '../services/api.js';
 import { navigate } from '../services/navigation.js';
 import PageHeading from '../components/PageHeading.vue';
@@ -47,7 +47,7 @@ const metrics = computed(() =>
     label,
     status,
     count: state.records.filter((r) =>
-      status === 'attention' ? r.conclusion !== '校验有效' : r.status === status
+      status === 'attention' ? recordNeedsAttention(r) : r.status === status
     ).length,
   }))
 );

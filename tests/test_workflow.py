@@ -130,6 +130,37 @@ def make_record(balance,ident='test1'):
             rows.append(dict(rule_index=i,repeat=j,candidate_id=f'{i}-{j}',value=v,unit='g',timestamp=i*30+j*5,original={'value':v,'unit':'g'},confirmed=True,evidence_confirmed=True,range_confirmed=True))
     return dict(id=ident,status='confirming',identity_status='verified',balance_verified=True,operator='JY001',operator_name='李一',balance=balance,readings=rows,candidates=[dict(id=x['candidate_id'],timestamp=x['timestamp'],value=x['value'],unit=x['unit']) for x in rows],captured_at='2026-10-30T09:00',sha256='ab'*32,notes='无',checks={'clean':True,'level':True,'internal':'是'},review=None,duration=200,video='test.mp4',filename='test.mp4',size=100)
 
+def test_pending_analysis_has_no_review_conclusion_or_attention_match():
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP001')
+        record = make_record(balance, 'analysis-conclusion')
+        record.update(status='analyzing', readings=[], candidates=[])
+        with connect() as con:
+            save(con, record)
+        path = '/api/records/analysis-conclusion'
+        detail = client.get(path).raise_for_status().json()
+        assert detail['analysis_pending'] and not detail['assessment_issues']
+        for query in ('?summary=true', '?paginated=true'):
+            result = client.get('/api/records'+query).raise_for_status().json()
+            rows = result['items'] if isinstance(result, dict) else result
+            assert next(row for row in rows if row['id']==record['id'])['analysis_pending']
+
+        record.update(status='confirming', speech={'status':'running'})
+        with connect() as con:
+            save(con, record)
+        assert client.get(path).raise_for_status().json()['analysis_pending']
+        for query in ('?attention=true','?conclusion=过程无效'):
+            assert record['id'] not in {row['id'] for row in client.get('/api/records'+query).raise_for_status().json()}
+
+        record['speech']['status']='completed'
+        with connect() as con:
+            save(con, record)
+        detail = client.get(path).raise_for_status().json()
+        assert not detail['analysis_pending'] and detail['conclusion']=='过程无效'
+        assert record['id'] in {row['id'] for row in client.get('/api/records?attention=true').raise_for_status().json()}
+
+
 def test_workflow_permissions_lock_and_reports():
     with TestClient(app) as c:
         assert c.get('/api/records').status_code==401
@@ -1256,7 +1287,7 @@ def test_reviewer_audit_only_contains_reviewer_review_and_export_work():
         filtered=[row for row in rows if row['target']=='reviewer-audit-filter']
         assert {row['action'] for row in filtered}=={'复核确认并锁定','退回修改','导出PDF'}
         assert all(row['actor']=='QY001' for row in filtered)
-        assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告'} for row in rows)
+        assert all(row['action'] in {'复核确认并锁定','退回修改','导出PDF','导出记录报告','补核双量程切换'} for row in rows)
         assert len(rows)<=500
         login(c,'admin');admin_rows=c.get('/api/audit').json()
         assert all(row['action'] in {'提交复核','复核确认并锁定','退回修改','拒绝身份不一致视频'} for row in admin_rows)
