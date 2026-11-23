@@ -109,7 +109,7 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
     elif report_no:story.insert(1,p('报告编号：'+report_no))
     def footer(canvas,doc):
         canvas.setFont('Chinese',8); canvas.setFillColor(colors.HexColor('#667788'))
-        canvas.drawString(40,22,'衡准 · 校验记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')
+        canvas.drawString(40,22,'校验记录'); canvas.drawRightString(canvas._pagesize[0]-40,22,f'第 {doc.page} 页')
     if kind!='daily' and template.get('footer') and not template.get('layout'):story.append(p(template['footer']))
     SimpleDocTemplate(str(target),pagesize=landscape(A4) if template.get('orientation')=='landscape' else A4,rightMargin=35,leftMargin=35,topMargin=35,bottomMargin=40).build(story,onFirstPage=footer,onLaterPages=footer)
     return target

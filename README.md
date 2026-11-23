@@ -1,4 +1,4 @@
-# 衡准 · 电子天平校验视频分析系统
+# 天平校验系统
 
 FastAPI + SQLite 后端，Vue 3 + Vue Router + Vite 前端，单服务部署。页面按角色与业务组件组织，构建后的前端由 FastAPI 直接提供，客户设备无需 Node.js 开发服务。开发、构建及部署方式见 [Vue 前端开发与部署](docs/Vue前端开发与部署.md)。
 

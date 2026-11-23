@@ -10,7 +10,6 @@
  .detail-header{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);align-items:start}
  .detail-toolbar{display:grid;justify-content:stretch;gap:8px;max-width:100%;margin-top:12px}
  .detail-actions{justify-content:flex-end;margin-left:0}
- .detail-actions>button:not(:only-child){flex:1 1 auto}
 }
 .reference-detail-page button.primary{background:#125bc5;border-color:#125bc5}.reference-detail-page .tag{font-size:12px;padding:4px 8px}
 .detail-icon{width:21px;height:21px;flex-shrink:0;color:#1460cc;vertical-align:middle}.detail-result .detail-icon,.conclusion .detail-icon{color:inherit}
@@ -30,3 +29,5 @@
 @media(max-width:800px){.reference-detail-page{padding:8px 0}.detail-header{gap:14px}.detail-header h1{font-size:22px}.detail-toolbar{flex-wrap:wrap;gap:12px}.detail-result{width:100%;padding:12px;font-size:14px;gap:10px}.detail-result span{padding-left:10px}.detail-actions{width:100%;justify-content:flex-end}.reference-detail{grid-template-columns:minmax(0,1fr);gap:14px}.reference-detail>section,.reference-detail>aside{grid-column:1}.detail-weights{order:1}.detail-video{order:0}.detail-identity{order:2}.detail-instrument{order:3}.detail-speech{order:4}.detail-history{order:5;display:block}.detail-video .video-stage video{height:280px}.detail-instrument .instrument-checks{grid-template-columns:1fr;gap:10px}.detail-instrument .instrument-check{min-height:0}.detail-instrument .work-submit{display:block}.detail-instrument .work-submit .actions{margin-top:12px;justify-content:flex-start}.speech-workspace{grid-template-columns:1fr;gap:16px}.speech-calls{border-left:0;padding-left:0;border-top:1px solid #e5eaf1;padding-top:14px}.reference-detail button{min-height:40px}.weight-groups th,.weight-groups td{padding:8px 5px;font-size:12px}.weight-groups button{max-width:100%;padding:5px 6px}.speech-calls th,.speech-calls td{white-space:normal;overflow-wrap:anywhere}.reference-detail h2{font-size:16px}.identity-facts{grid-template-columns:100px minmax(0,1fr)}}
 
 .instrument-metadata{font-size:12px;margin-top:12px;color:#52647c}.instrument-metadata summary{cursor:pointer}.detail-header .subtitle .tag{font-size:11px;padding:2px 6px}.detail-history summary:focus-visible,.video-tools summary:focus-visible,.identity-evidence summary:focus-visible{outline:2px solid #1460cc;outline-offset:2px}
+.detail-instrument .panel-head{flex-wrap:wrap;column-gap:12px;row-gap:8px}
+.detail-instrument .instrument-shortcut{margin-left:auto}

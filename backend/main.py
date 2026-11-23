@@ -44,7 +44,7 @@ async def lifespan(app):
         stop.set()
         if worker:worker.join(timeout=2)
 
-app=FastAPI(title='衡准 · 电子天平校验',version='1.0.0',lifespan=lifespan,swagger_ui_parameters={'persistAuthorization':False})
+app=FastAPI(title='天平校验系统',version='1.0.0',lifespan=lifespan,swagger_ui_parameters={'persistAuthorization':False})
 
 @app.exception_handler(ValueError)
 async def invalid_value(request, exc):
