@@ -642,14 +642,39 @@ def test_unit_visible_evidence_requires_the_weight_unit():
     assert auto_accept_readings(r)['accepted']==8
 
 
+def test_partial_scan_accepts_only_complete_groups_corroborated_by_speech():
+    from backend.acceptance import auto_accept_readings
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(x for x in client.get('/api/balances').json() if x['code'] == 'TP001')
+    record = automatic_record(balance)
+    record['readings'] = record['readings'][:4]
+    record['candidates'] = record['candidates'][:4]
+    record['speech'] = {'weighing_calls': [
+        {'timestamp': row['timestamp'], 'repeat': row['repeat'],
+         'mass_g': balance['rules'][row['rule_index']]['nominal']}
+        for row in record['readings']
+    ]}
+    assert auto_accept_readings(record)['accepted'] == 3
+    assert not record['readings'][3]['confirmed']
+    assert assess(record) == '过程无效'
+    record['candidates'].append(dict(record['candidates'][0], id='unassigned'))
+    assert auto_accept_readings(record)['accepted'] == 0
+
+
 def test_auto_verify_api_submit_and_locked_history():
     with TestClient(app) as c:
         login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=automatic_record(b,'auto-api')
+        timestamp = r['readings'][0]['timestamp']
+        r['speech'] = {'status': 'completed', 'segments': [
+            {'start': timestamp, 'end': timestamp + 1, 'text': '克 第一次称量'},
+        ], 'weighing_calls': [{'timestamp': timestamp, 'repeat': 1, 'mass_g': '100'}]}
         with connect() as con:save(con,r)
         login(c,'JY002');assert c.post('/api/records/auto-api/auto-verify').status_code==403
         login(c,'JY001');res=c.post('/api/records/auto-api/auto-verify')
         assert res.status_code==200 and res.json()['automatic_verification']['accepted']==9
+        assert res.json()['speech']['weighing_calls'][0]['mass_g'] is None
         assert c.get('/api/records/auto-api').json()['assessment_issues']==[]
         assert c.post('/api/records/auto-api/submit').json()['conclusion']=='校验有效'
         assert c.post('/api/records/auto-api/auto-verify').status_code==200

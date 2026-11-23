@@ -18,6 +18,12 @@ def auto_accept_readings(record):
     # 多余候选可能意味着误分组或重复称量，不静默丢弃后自动确认。
     expected=expected_slots(record['balance'])
     unambiguous=len(candidates)==len(expected) and len(rows)==len(expected) and all(counts[i]==rule.get('repeats',3) for i,rule in enumerate(record['balance']['rules']))
+    all_candidates_assigned = len(candidates) == len(rows) and len(by_id) == len(candidates) and set(ids) == set(by_id)
+    complete_groups = {
+        index for index, rule in enumerate(record['balance']['rules'])
+        if counts[index] == rule.get('repeats', 3)
+        and all(slots[(index, repeat)] == 1 for repeat in range(1, rule.get('repeats', 3) + 1))
+    }
     accepted=0
     for row in rows:
         if row.get('confirmed') and row.get('confirmation_source')!='automatic':continue
@@ -27,7 +33,11 @@ def auto_accept_readings(record):
         try:
             start,end=float(proof['window_start']),float(proof['window_end'])
             timestamp=float(c['timestamp']);confidence=float(c['confidence'])
-            valid=(unambiguous and (row.get('speech_evidence',{}).get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
+            speech = row.get('speech_evidence', {})
+            partial_group_match = (all_candidates_assigned and len(rows) < len(expected)
+                                   and row['rule_index'] in complete_groups
+                                   and speech.get('status') == 'matched' and speech.get('mass_g') is not None)
+            valid=((unambiguous or partial_group_match) and (speech.get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
                    and record.get('stability_policy')==mode+'_v1'
                    and proof.get('mode')==mode and proof.get('status')=='verified'
                    and proof.get('indicator')==stable_indicator_status(mode) and end-start>=2-1e-6

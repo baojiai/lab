@@ -752,8 +752,12 @@ def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
 
 @app.post('/api/records/{ident}/auto-verify')
 def verify_automatic_readings(ident:str,u=Depends(current)):
+    from backend.speech_calls import extract_calls
     with connect() as con:
         con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
+        speech = r.get('speech') or {}
+        if speech.get('status') == 'completed' and speech.get('segments'):
+            speech['weighing_calls'] = extract_calls(speech['segments'])
         result=auto_accept_readings(r)
         save(con,r);audit(con,u,'自动核验已有稳定示值',ident,result)
     return r

@@ -44,3 +44,17 @@ def test_manual_speech_review_and_locked_record_are_preserved():
     r=sample();row=r['readings'][1];row.update(speech_reviewed=True,speech_evidence={'status':'conflict','repeat':1})
     before=copy.deepcopy(row);associate_calls(r);assert row==before
     r=sample();r['status']='reviewed';before=copy.deepcopy(r);associate_calls(r);assert r==before
+def test_split_mass_uses_adjacent_number_and_never_reuses_old_group():
+    from backend.speech_calls import extract_calls
+    segments = [
+        {'start': 46, 'end': 49, 'text': '100克 第一次称量'},
+        {'start': 120, 'end': 121, 'text': '20'},
+        {'start': 162, 'end': 164, 'text': '克 第一次称量'},
+        {'start': 190, 'end': 193, 'text': '20克 第二次称量'},
+        {'start': 275, 'end': 276, 'text': '两'},
+        {'start': 276, 'end': 278, 'text': '克 第一次称量'},
+        {'start': 320, 'end': 323, 'text': '第二次称量'},
+    ]
+    assert [(x['mass_g'], x['repeat']) for x in extract_calls(segments)] == [
+        ('100', 1), (None, 1), ('20', 2), ('2', 1), ('2', 2),
+    ]

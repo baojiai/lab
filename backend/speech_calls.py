@@ -2,18 +2,34 @@
 import re
 from backend.domain import grams
 
+MASS = r'(\d+(?:\.\d+)?)\s*(毫克|克|mg|g)'
+
 def extract_calls(segments):
     from backend.speech import normalize
     calls=[];mass=None;mass_at=-1000
+    mass_used = False
+    previous_number = None
+    previous_end = None
     for segment in segments:
-        text=normalize(segment['text'])
-        found=re.search(r'(?<!\d)(\d+(?:\.\d+)?)\s*(毫克|克|mg|g)',text,re.I)
+        text=normalize(segment['text']).strip()
+        repeat=re.search(r'第\s*(\d+)\s*次',text)
+        found=re.search(r'(?<!\d)'+MASS,text,re.I)
+        unit_without_number = re.match(r'^(?:毫克|克|mg|g)(?=\s|[,，。]|第|$)', text, re.I)
+        if not found and unit_without_number and previous_number and 0 <= segment['start']-previous_end <= 2:
+            found = re.match(MASS, previous_number + text, re.I)
         if found:
             mass=str(grams(found[1],'mg' if found[2].lower() in ('毫克','mg') else 'g'))
             mass_at=segment['start']
-        repeat=re.search(r'第\s*(\d+)\s*次',text)
+            mass_used = False
+        elif unit_without_number or (repeat and repeat[1] == '1' and mass_used):
+            # A new group or an incomplete explicit mass must not inherit the previous group's mass.
+            mass = None
         if repeat:
             calls.append({'timestamp':segment['start'],'end':segment['end'],'repeat':int(repeat[1]),'mass_g':mass if segment['start']-mass_at<=180 else None,'text':segment['text']})
+            mass_used = True
+        number = re.fullmatch(r'(\d+(?:\.\d+)?)[,，。]?', text)
+        previous_number = number[1] if number else None
+        previous_end = segment['end']
     return calls
 
 def associate_calls(record):
