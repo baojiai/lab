@@ -5,7 +5,6 @@ import { verificationPanel } from '../../verification.js';
 import { openRoiDialog } from '../../roi.js';
 import { minuteTime } from '../../record-time.js';
 import { statuses } from '../services/state.js';
-let lastFailure;
 
 export function mountRecordDetail(root, id, ui) {
   let active = true,
@@ -35,26 +34,113 @@ export function mountRecordDetail(root, id, ui) {
   function roiDialog(r) {
     openRoiDialog(r, { $, modal, api, navigate, on, esc });
   }
-  function showFailure(title, reasons, event) {
-    const key = JSON.stringify([id, title, event]);
-    if (key === lastFailure) return;
-    lastFailure = key;
+  function evidenceVideo(r) {
+    return `<details class="record-form-video"><summary>查看原视频</summary>
+      <video controls playsinline preload="metadata" src="/api/records/${encodeURIComponent(r.id)}/video"></video></details>`;
+  }
+  function positionEvidenceVideo(timestamp) {
+    const video = modal.querySelector('.record-form-video video');
+    if (!video) return;
+    if (video.readyState) video.currentTime = timestamp;
+    else video.addEventListener('loadedmetadata', () => { video.currentTime = timestamp; }, { once: true });
+  }
+  function instrumentFields(r) {
+    return (
+      `<label><input type="checkbox" name="clean" ${r.checks.clean ? 'checked' : ''}>已确认清洁</label>
+       <label><input type="checkbox" name="level" ${r.checks.level ? 'checked' : ''}>已确认水平调节</label>` +
+      field(
+        '内部校正是否通过',
+        `<select name="internal">${['是', '否', 'NA', '未确认'].map((v) => `<option ${r.checks.internal === v ? 'selected' : ''}>${v}</option>`).join('')}</select>`
+      )
+    );
+  }
+  async function saveInstrument(r, fd, notes = r.notes) {
+    await api(`/records/${r.id}/notes`, 'PUT', {
+      notes,
+      clean: fd.has('clean'),
+      level: fd.has('level'),
+      internal: fd.get('internal'),
+    });
+    await navigate('detail', r.id);
+    toast(r.status === 'pending' ? '修改已保存，仍在待复核列表中' : '核对结果已保存');
+  }
+  function showFailure(title, reasons, r, { edit = false, identityReview = false } = {}) {
+    const instrument = edit && (!r.checks.clean || !r.checks.level || !['是', 'NA'].includes(r.checks.internal));
+    const actions = [];
+    if (identityReview) actions.push(['identity', '核对视频身份']);
+    if (r?.can_review_range) actions.push(['range-review', '补核量程切换']);
+    if (edit && (!r.captured_at || r.date_confirmed === false)) actions.push(['shooting-date', '核对拍摄日期']);
+    if (edit && r.status === 'failed') actions.push(['roi', '核对显示区域']);
+    const readings = edit ? (r.reading_statuses || []).filter((row) => row.state === 'attention') : [];
+    const moreReasons = reasons.slice(4);
+    const reasonItems = (items) => items.map((reason) => `<li>${esc(reason)}</li>`).join('');
     root.insertAdjacentHTML(
       'beforeend',
       `<dialog class="record-failure-dialog" role="alertdialog" aria-labelledby="record-failure-title" aria-describedby="record-failure-reasons">
-        <form method="dialog">
-          <button type="submit" class="dialog-close" aria-label="关闭弹窗">×</button>
-          <h2 id="record-failure-title">${esc(title)}</h2>
-          <ul id="record-failure-reasons">${reasons.map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>
-          <div class="dialog-footer"><button type="submit" class="primary" autofocus>确认</button></div>
-        </form>
+        <form method="dialog"><button type="submit" class="dialog-close" aria-label="关闭弹窗">×</button></form>
+        <h2 id="record-failure-title" tabindex="-1" autofocus>${esc(title)}</h2>
+        <ul id="record-failure-reasons">${reasonItems(reasons.slice(0, 4))}</ul>
+        ${moreReasons.length ? `<details class="failure-extra-reasons"><summary>查看其余 ${moreReasons.length} 项原因</summary><ul>${reasonItems(moreReasons)}</ul></details>` : ''}
+        ${instrument ? `<form id="failure-instrument">
+          <h3>核对仪器状态</h3>
+          <details><summary>查看原视频</summary><video controls playsinline preload="none" src="/api/records/${encodeURIComponent(r.id)}/video"></video></details>
+          ${instrumentFields(r)}
+          <div class="login-error" role="alert"></div>
+          <button class="primary" type="submit">确认仪器状态</button>
+        </form>` : ''}
+        ${actions.length ? `<div class="actions">
+          ${actions.map(([action, label]) => `<button type="button" data-failure-action="${action}">${label}</button>`).join('')}
+        </div>` : ''}
+        ${readings.length ? `<details class="failure-readings"><summary>待核对称量 ${readings.length} 项</summary><div class="actions">
+          ${readings.map(({ rule_index, repeat }) => `<button type="button" data-failure-reading="${rule_index}" data-repeat="${repeat}">${esc(r.balance.rules[rule_index].nominal)} g 第${repeat}次</button>`).join('')}
+        </div></details>` : ''}
+        ${instrument || actions.length || readings.length ? '' : '<form method="dialog" class="dialog-footer"><button type="submit">关闭</button></form>'}
       </dialog>`
     );
     const dialog = root.querySelector('.record-failure-dialog');
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.addEventListener('close', () => {
+      dialog.querySelector('video')?.pause();
+      dialog.remove();
+    }, { once: true });
+    dialog.querySelector('#failure-instrument')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      const error = dialog.querySelector('.login-error');
+      button.disabled = true;
+      error.textContent = '';
+      try {
+        await saveInstrument(r, new FormData(event.target));
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    dialog.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-failure-action], [data-failure-reading]');
+      if (!button) return;
+      if (button.dataset.failureAction) {
+        const action = root.querySelector(`[data-action="${button.dataset.failureAction}"]`);
+        if (!action) return;
+        dialog.close();
+        action.click();
+        return;
+      }
+      const i = Number(button.dataset.failureReading);
+      const j = Number(button.dataset.repeat);
+      const reading = r.readings.find((row) => row.rule_index === i && row.repeat === j);
+      const candidates = availableReadingEvidence(r, i, j);
+      dialog.close();
+      if (!candidates.length) {
+        root.querySelector('[data-action="evidence"]')?.click();
+        return;
+      }
+      if (reading) $('#video').currentTime = reading.timestamp;
+      readingDialog(r, i, j, reading);
+    });
     dialog.showModal();
   }
-  function showRecordFailure(r) {
+  function showRecordFailure(r, permissions) {
     const issues = r.assessment_issues || [];
     const failingTasks = [
       ['编号识别', r.identity_ocr],
@@ -63,7 +149,7 @@ export function mountRecordDetail(root, id, ui) {
     ].filter(([, task]) => task?.status === 'failed');
     const taskReasons = failingTasks.map(([label, task]) => task.message || label + '失败');
     if (r.status === 'failed') {
-      showFailure('视频分析失败', [...new Set([r.stage || '未能完成视频分析', ...taskReasons])], r.analyzed_at);
+      showFailure('视频分析失败', [...new Set([r.stage || '未能完成视频分析', ...taskReasons])], r, permissions);
     } else if (
       r.conclusion === '身份不一致' ||
       (['confirming', 'returned', 'pending', 'reviewed'].includes(r.status) &&
@@ -73,12 +159,11 @@ export function mountRecordDetail(root, id, ui) {
       showFailure(
         '校验未通过 · ' + r.conclusion,
         reasons.length ? reasons : [r.conclusion],
-        r.analyzed_at
+        r,
+        permissions
       );
     } else if (taskReasons.length) {
-      showFailure('视频识别异常', taskReasons, taskReasons);
-    } else {
-      lastFailure = undefined;
+      showFailure('视频识别异常', taskReasons, r, permissions);
     }
   }
   function showUnavailableRecord(error) {
@@ -87,7 +172,7 @@ export function mountRecordDetail(root, id, ui) {
       `<div class="panel-body" role="alert">${esc(error.message)}</div><div class="panel-body"><button data-back-records>返回校验记录</button></div>`
     );
     on('[data-back-records]', 'click', () => navigate('records'));
-    if (error.status === 409) showFailure('视频核验失败', [error.message], error.message);
+    if (error.status === 409) showFailure('视频核验失败', [error.message]);
   }
   async function detailView() {
     clearInterval(timer);
@@ -215,10 +300,11 @@ export function mountRecordDetail(root, id, ui) {
         }
       )
     );
-    on('[data-action="evidence"]', 'click', () =>
+    on('[data-action="evidence"]', 'click', () => {
       formModal(
         '定位原视频称量证据',
-        '' +
+        evidenceVideo(r) +
+          '<button type="button" id="use-reading-evidence-time">采用当前画面时间</button>' +
           field(
             '证据时间',
             `<input name="timestamp" type="number" min="0" max="${r.duration - 0.1}" step="0.1" value="${$('#video').currentTime.toFixed(1)}" required>`
@@ -234,28 +320,21 @@ export function mountRecordDetail(root, id, ui) {
           await navigate('detail', r.id);
           toast('证据已保存，请点击相应称量格确认示值');
         }
-      )
-    );
+      );
+      positionEvidenceVideo($('#video').currentTime);
+      on('#use-reading-evidence-time', 'click', () => {
+        const video = modal.querySelector('.record-form-video video');
+        video.pause();
+        const time = modal.querySelector('[name="timestamp"]');
+        time.value = (Math.min(Math.floor(video.currentTime * 10), Math.floor(Number(time.max) * 10)) / 10).toFixed(1);
+      });
+    });
     on('[data-action="notes"]', 'click', () =>
       formModal(
         '核对仪器状态',
-        '' +
-          `<label><input type="checkbox" name="clean" ${r.checks.clean ? 'checked' : ''}>已确认清洁</label><label><input type="checkbox" name="level" ${r.checks.level ? 'checked' : ''}>已确认水平调节</label>` +
-          field(
-            '内部校正是否通过',
-            `<select name="internal">${['是', '否', 'NA', '未确认'].map((v) => `<option ${r.checks.internal === v ? 'selected' : ''}>${v}</option>`).join('')}</select>`
-          ) +
+        instrumentFields(r) +
           field('备注', `<textarea name="notes">${esc(r.notes)}</textarea>`),
-        async (fd) => {
-          await api(`/records/${r.id}/notes`, 'PUT', {
-            notes: fd.get('notes'),
-            clean: fd.has('clean'),
-            level: fd.has('level'),
-            internal: fd.get('internal'),
-          });
-          await navigate('detail', r.id);
-          toast(r.status === 'pending' ? '修改已保存，仍在待复核列表中' : '核对结果已保存');
-        }
+        (fd) => saveInstrument(r, fd, fd.get('notes'))
       )
     );
     on('[data-action="retry-video"]', 'click', async () => {
@@ -325,7 +404,7 @@ export function mountRecordDetail(root, id, ui) {
       );
     bindIdentityOcr(r, { $, on, api, navigate });
     bindSpeech(r, edit, { $, on, download, formModal, field, api, navigate, esc });
-    showRecordFailure(r);
+    showRecordFailure(r, { edit, identityReview });
     if (
       r.status === 'analyzing' ||
       r.speech?.status === 'running' ||
@@ -342,14 +421,17 @@ export function mountRecordDetail(root, id, ui) {
       }, 4000);
     else clearInterval(timer);
   }
-  function readingDialog(r, i, j, x) {
-    const available = r.candidates.filter(
+  function availableReadingEvidence(r, i, j) {
+    return r.candidates.filter(
       (c) =>
         !r.readings.some((y) => y.candidate_id === c.id && !(y.rule_index === i && y.repeat === j))
     );
+  }
+  function readingDialog(r, i, j, x) {
+    const available = availableReadingEvidence(r, i, j);
     formModal(
       `${esc(r.balance.rules[i].nominal)}g · 第${j}次称量`,
-      field(
+      evidenceVideo(r) + field(
         '选择视频证据',
         `<select name="candidate_id" required><option value="">请选择证据</option>${available.map((c) => `<option value="${c.id}" ${x?.candidate_id === c.id ? 'selected' : ''}>${c.timestamp.toFixed(1)}秒 · ${esc(c.value ? c.value + c.unit : c.source)}</option>`).join('')}</select>`
       ) +
@@ -368,10 +450,12 @@ export function mountRecordDetail(root, id, ui) {
         await navigate('detail', r.id);
       }
     );
+    positionEvidenceVideo(x?.timestamp ?? $('#video').currentTime);
     on('select[name="candidate_id"]', 'change', (e) => {
       let c = r.candidates.find((c) => c.id === e.target.value);
       if (c) {
         $('#video').currentTime = c.timestamp;
+        positionEvidenceVideo(c.timestamp);
         if (c.value) {
           $('input[name="value"]').value = c.value;
           $('select[name="unit"]').value = c.unit;

@@ -712,6 +712,25 @@ dialog label {
 .record-failure-dialog li + li {
   margin-top: 0.35em;
 }
+.record-failure-dialog .failure-extra-reasons {
+  margin-top: 8px;
+}
+.record-failure-dialog :is(#failure-instrument, .failure-readings) {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.record-failure-dialog #failure-instrument h3 {
+  margin-bottom: 8px;
+}
+.record-failure-dialog #failure-instrument video,
+.record-form-video video {
+  max-height: 30vh;
+  object-fit: contain;
+}
+.record-failure-dialog #failure-instrument button[type='submit'] {
+  margin-top: 8px;
+}
 #toast {
   font-size: 13px;
   border-radius: 6px;

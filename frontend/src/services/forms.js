@@ -34,7 +34,9 @@ export function field(label, control) {
   return `<div class="field"><label for="${id}">${esc(label)}</label>${control}</div>`;
 }
 export function initializeDialogs() {
-  installDialogChrome($('#modal'));
+  const modal = $('#modal');
+  installDialogChrome(modal);
+  modal.addEventListener('close', () => modal.querySelectorAll('video').forEach((video) => video.pause()));
 }
 export function formModal(title, html, save, label = '保存') {
   const modal = $('#modal');
