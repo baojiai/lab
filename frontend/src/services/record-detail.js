@@ -44,9 +44,9 @@ export function mountRecordDetail(root, id, ui) {
       `<dialog class="record-failure-dialog" role="alertdialog" aria-labelledby="record-failure-title" aria-describedby="record-failure-reasons">
         <form method="dialog">
           <button type="submit" class="dialog-close" aria-label="关闭弹窗">×</button>
-          <h2 id="record-failure-title" tabindex="-1" autofocus>${esc(title)}</h2>
+          <h2 id="record-failure-title">${esc(title)}</h2>
           <ul id="record-failure-reasons">${reasons.map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>
-          <div class="dialog-footer"><button class="primary">知道了</button></div>
+          <div class="dialog-footer"><button type="submit" class="primary" autofocus>确认</button></div>
         </form>
       </dialog>`
     );
