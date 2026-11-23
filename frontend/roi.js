@@ -4,8 +4,10 @@ export function openRoiDialog(r,ui){
  const canAnalyze=!(r.readings.length&&r.analyzed_at);
  const canRefreshBalance=canAnalyze&&r.analyzed_at&&!r.readings.length;
  const unitMode=r.balance.stability_indicator==='unit_visible';
- const initialTime=Math.min(35,r.duration/2);
- modal.innerHTML=`<h2>框选天平显示区域</h2><div class="toolbar"><div><label>画面时间</label><input id="roi-time" type="number" min="0" max="${r.duration-.1}" step="0.1" value="${initialTime.toFixed(1)}"></div><button id="roi-load">切换画面</button></div><div class="roi-wrap" style="max-width:100%;margin:auto"><img id="roi-img" style="width:100%;height:auto;max-height:none;display:block" src="/api/records/${r.id}/frame?t=${initialTime}"><canvas id="roi-canvas" style="touch-action:none"></canvas></div><div id="roi-status" class="section-note">尚未框选</div><div class="actions"><button id="roi-preview">单帧试读</button></div><div id="roi-preview-result"></div><div class="dialog-footer"><button id="roi-cancel">稍后分析</button><button id="roi-auto">自动定位显示区域</button><button id="roi-start" class="primary">使用框选区域开始分析</button></div>`;
+ const playerTime=$('#video')?.currentTime;
+ const lastFrameTime=Math.max(0,Math.floor((r.duration-.1)*1000)/1000);
+ const initialTime=Math.min(lastFrameTime,Math.max(0,Number.isFinite(playerTime)?Number(playerTime.toFixed(3)):0));
+ modal.innerHTML=`<h2>框选天平显示区域</h2><div class="toolbar"><div><label for="roi-time">画面时间</label><input id="roi-time" type="number" min="0" max="${lastFrameTime}" step="any" value="${initialTime}"></div><button id="roi-load">切换画面</button></div><div class="roi-wrap" style="max-width:100%;margin:auto"><img id="roi-img" style="width:100%;height:auto;max-height:none;display:block" src="/api/records/${r.id}/frame?t=${initialTime}"><canvas id="roi-canvas" style="touch-action:none"></canvas></div><div id="roi-status" class="section-note">尚未框选</div><div class="actions"><button id="roi-preview">单帧试读</button></div><div id="roi-preview-result"></div><div class="dialog-footer"><button id="roi-cancel">稍后分析</button><button id="roi-auto">自动定位显示区域</button><button id="roi-start" class="primary">使用框选区域开始分析</button></div>`;
  modal.showModal();
  if(canRefreshBalance){
   const refresh=document.createElement('label');
