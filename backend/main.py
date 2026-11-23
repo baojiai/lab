@@ -483,6 +483,10 @@ def detail(ident:str,u=Depends(current)):
         r['assessment_issues']=assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
         r['range_confirmed'] = range_operation_confirmed(r)
+        r['can_review_range'] = (u['role']=='reviewer' and r['status']=='pending'
+                                 and r['balance'].get('dual') and not r['range_confirmed']
+                                 and not r['identity_review_required'] and not conflict
+                                 and canonical_code(r['operator'],con)!=u['code'])
         r['can_retry_video_analysis'] = bool(can_retry_video_analysis(r))
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
@@ -815,6 +819,38 @@ def submit(ident:str,u=Depends(current)):
         r['status']='pending'; save(con,r); audit(con,u,'提交复核',ident,{'conclusion':r['conclusion']})
     return r
 
+class RangeReview(BaseModel):
+    timestamp:float=Field(ge=0,allow_inf_nan=False)
+    reason:str=Field(min_length=3,max_length=500)
+    review_token:str=Field(pattern=r'^[0-9a-f]{64}$')
+
+@app.post('/api/records/{ident}/range-review')
+def review_range(ident:str,body:RangeReview,u=Depends(current)):
+    roles(u,'reviewer')
+    reason=body.reason.strip()
+    if len(reason)<3: fail('请填写从视频中看到的切换依据')
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
+        if r['status']!='pending' or not r['balance'].get('dual'):
+            fail('仅待复核的双量程记录可以补核',409)
+        if canonical_code(r['operator'],con)==u['code']: fail('不能复核本人记录',403)
+        if any(r.get(key,{}).get('status')=='running' for key in ('speech','identity_ocr','stability_review')):
+            fail('记录正在处理，请等待完成后刷新复核',409)
+        if not secrets.compare_digest(body.review_token,record_review_token(r)):
+            fail('记录内容已更新，请刷新后重新核对',409)
+        if r.get('identity_pending') or not identity_eligible(r,con):
+            fail('请先通过身份核验',409)
+        if range_operation_confirmed(r): fail('量程切换已确认',409)
+        if body.timestamp>=r['duration']: fail('证据时间超出视频范围')
+        frame_at(DATA/'videos'/r['video'],body.timestamp)
+        confirmation={'timestamp':body.timestamp,'reason':reason,'reviewer':u['code'],
+                      'name':u['name'],'at':now()}
+        r['range_confirmation']=confirmation
+        if 'automatic_verification' in r:
+            r['automatic_verification']['range_review_required']=False
+        save(con,r); audit(con,u,'补核双量程切换',ident,confirmation)
+    return {'ok':True}
+
 class Review(BaseModel):
     action:Literal['return','confirm']
     conclusion:Literal['校验有效','天平异常','过程无效']
@@ -849,9 +885,9 @@ def audit_list(u=Depends(current)):
     with connect() as con:
         if u['role']=='reviewer':
             from backend.numbering import log_references
-            actions=('复核确认并锁定','退回修改','导出PDF')
+            actions=('复核确认并锁定','退回修改','导出PDF','补核双量程切换')
             return log_references(con,[dict(x) for x in con.execute(
-                "SELECT a.* FROM audit a WHERE a.action IN (?,?,?) AND EXISTS ("
+                "SELECT a.* FROM audit a WHERE a.action IN (?,?,?,?) AND EXISTS ("
                 "SELECT 1 FROM users u WHERE u.role='reviewer' AND u.code=COALESCE("
                 "(SELECT code FROM user_code_aliases WHERE old_code=a.actor),a.actor)) "
                 "ORDER BY a.id DESC LIMIT 500",actions)])

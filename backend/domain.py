@@ -29,6 +29,8 @@ def expected_slots(balance):
 def range_operation_confirmed(record):
     if not record['balance'].get('dual'):
         return True
+    if record.get('range_confirmation'):
+        return True
     if 'range_evidence' in record:
         return record['range_evidence'].get('status') == 'verified'
     if 'range_confirmed' in record:

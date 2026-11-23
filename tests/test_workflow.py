@@ -663,6 +663,47 @@ def test_double_range_confirmation_is_independent_of_reading_status():
         assert assessment_issues(client.get(path).raise_for_status().json()) == []
 
 
+def test_reviewer_can_confirm_missing_range_evidence_before_lock(monkeypatch):
+    import backend.main as main
+
+    frames = []
+    monkeypatch.setattr(main, 'frame_at', lambda path, timestamp: frames.append((path.name, timestamp)))
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP002')
+        record = make_record(balance, 'range-review-fallback')
+        record.update(status='pending', range_evidence={'status':'not_found'})
+        before_rows = copy.deepcopy(record['readings'])
+        with connect() as con:
+            save(con, record)
+        path = '/api/records/range-review-fallback'
+        detail = client.get(path).raise_for_status().json()
+        body = {'timestamp':123.4, 'reason':'画面可见切换后的量程标志', 'review_token':detail['review_token']}
+        assert not detail['can_review_range']
+        assert client.post(path+'/range-review', json=body).status_code == 403
+
+        login(client, 'QY001')
+        assert client.get(path).raise_for_status().json()['can_review_range']
+        assert client.post(path+'/range-review', json=body | {'timestamp':200}).status_code == 400
+        assert client.post(path+'/range-review', json=body | {'reason':'   '}).status_code == 400
+        assert client.post(path+'/range-review', json=body | {'review_token':'0'*64}).status_code == 409
+        client.post(path+'/range-review', json=body).raise_for_status()
+        after = client.get(path).raise_for_status().json()
+        assert after['range_confirmed'] and not after['can_review_range']
+        assert after['conclusion'] == '校验有效' and after['status'] == 'pending'
+        assert after['readings'] == before_rows and after['range_evidence'] == {'status':'not_found'}
+        assert after['range_confirmation']['reviewer'] == 'QY001'
+        assert frames == [('test.mp4', 123.4)]
+        assert any(log['action']=='补核双量程切换' and log['target']==record['id']
+                   for log in client.get('/api/audit').raise_for_status().json())
+
+        with connect() as con:
+            saved = main.get_record(con, record['id'])
+            saved['status'] = 'reviewed'
+            save(con, saved)
+        assert client.post(path+'/range-review', json=body).status_code == 409
+
+
 def test_range_video_requires_sustained_marker_after_high_range():
     from backend.range_video import RangeObserver
 

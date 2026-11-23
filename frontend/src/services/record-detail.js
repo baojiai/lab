@@ -205,6 +205,39 @@ export function mountRecordDetail(root, id, ui) {
       await api(`/records/${r.id}/analyze`, 'POST', { roi: r.roi, retry: true });
       await navigate('detail', r.id);
     });
+    on('[data-action="range-review"]', 'click', () => {
+      const start = $('#video').currentTime;
+      $('#video').pause();
+      formModal(
+        '补核量程切换',
+        `<div class="video-stage"><video id="range-review-video" src="/api/records/${encodeURIComponent(r.id)}/video" controls playsinline preload="metadata" style="height:min(32vh, 280px)"></video></div>` +
+          '<p>找到能证实量程切换的画面，记录视频时间和看到的依据。</p>' +
+          field('证据时间 秒', `<input name="timestamp" type="number" min="0" max="${r.duration}" step="0.1" required>`) +
+          '<button type="button" id="use-range-review-time">采用当前画面时间</button>' +
+          field('切换依据', '<textarea name="reason" minlength="3" maxlength="500" required></textarea>'),
+        async (fd) => {
+          await api(`/records/${r.id}/range-review`, 'POST', {
+            timestamp: Number(fd.get('timestamp')),
+            reason: fd.get('reason'),
+            review_token: r.review_token,
+          });
+          await navigate('detail', r.id);
+          toast('量程补核已保存');
+        },
+        '确认量程切换'
+      );
+      const video = modal.querySelector('#range-review-video');
+      const time = modal.querySelector('[name="timestamp"]');
+      video.addEventListener('loadedmetadata', () => { video.currentTime = start; }, { once: true });
+      modal.addEventListener('close', () => video.pause(), { once: true });
+      on('#use-range-review-time', 'click', () => {
+        video.pause();
+        time.value = Math.min(Math.floor(video.currentTime * 10), Math.ceil(r.duration * 10) - 1) / 10;
+      });
+      time.addEventListener('change', () => {
+        if (time.validity.valid && time.value !== '') video.currentTime = Number(time.value);
+      });
+    });
     on('[data-action="submit"]', 'click', async () => {
       if (
         !confirm(
