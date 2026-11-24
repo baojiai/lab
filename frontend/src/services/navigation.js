@@ -1,7 +1,19 @@
 import { state } from './state.js';
 let router;
+let pendingDetailEntry;
 export function setRouter(value) {
   router = value;
+  router.afterEach((to, from, failure) => {
+    if (failure) return;
+    if (to.name !== 'detail') pendingDetailEntry = undefined;
+    else if (from.name !== 'detail' || from.params.id !== to.params.id)
+      pendingDetailEntry = to.params.id;
+  });
+}
+export function takeDetailEntry(id) {
+  if (pendingDetailEntry !== id) return false;
+  pendingDetailEntry = undefined;
+  return true;
 }
 export function destination(name, id) {
   if (name === 'detail') return { name, params: { id } };

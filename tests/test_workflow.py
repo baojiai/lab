@@ -220,18 +220,20 @@ def test_pending_owner_edits_and_stale_review_protection():
         with connect() as con:save(con,r)
         assert c.post('/api/records/pending-edits/submit').status_code==200
         stale=c.get('/api/records/pending-edits').json()['review_token']
-        notes={'notes':'提交后直接补充备注','clean':True,'level':True,'internal':'是'}
+        notes={'notes':'提交后直接补充备注'}
         result=c.put('/api/records/pending-edits/notes',json=notes)
         assert result.status_code==200 and result.json()['status']=='pending'
-        assert result.json()['notes']==notes['notes']
-        assert c.put('/api/records/pending-edits/date',json={'captured_at':'2026-10-30T09:30','reason':'提交后核对口述时间'}).status_code==200
+        assert result.json()['notes']==notes['notes'] and result.json()['checks']==r['checks']
+        assert 'checks_confirmation' not in result.json()
+        assert c.put('/api/records/pending-edits/notes',json=notes | {'clean':False,'level':True,'internal':'是'}).status_code==409
+        assert c.put('/api/records/pending-edits/date',json={'captured_at':'2026-10-30T09:30','reason':'提交后核对口述时间'}).status_code==409
         login(c,'JY002');assert c.put('/api/records/pending-edits/notes',json=notes).status_code==403
         login(c,'QY001');assert c.put('/api/records/pending-edits/notes',json=notes).status_code==403
         body={'action':'confirm','conclusion':'校验有效','opinion':'检查最新备注与时间','review_token':stale}
         assert c.post('/api/records/pending-edits/review',json=body).status_code==409
         body.pop('review_token');assert c.post('/api/records/pending-edits/review',json=body).status_code==409
         latest=c.get('/api/records/pending-edits').json()
-        assert latest['notes']==notes['notes'] and latest['captured_at']=='2026-10-30T09:30'
+        assert latest['notes']==notes['notes'] and latest['captured_at']==r['captured_at']
         body['review_token']=latest['review_token']
         login(c,'admin');image=Image.new('RGB',(200,60),'white');buf=io.BytesIO();image.save(buf,format='PNG')
         assert c.post('/api/users/QY001/signature',files={'file':('signature.png',buf.getvalue(),'image/png')}).status_code==200
@@ -400,7 +402,7 @@ def test_date_confirmation_and_speech_api(monkeypatch):
         login(c,'JY002')
         assert c.put('/api/records/speech-date/date',json=body).status_code==403
         login(c,'JY001');assert c.post('/api/records/speech-date/submit').status_code==200
-        assert c.put('/api/records/speech-date/date',json=body).status_code==200
+        assert c.put('/api/records/speech-date/date',json=body).status_code==409
         assert c.get('/api/records/speech-date').json()['status']=='pending'
         with connect() as con:
             locked=json.loads(con.execute("SELECT body FROM records WHERE id='speech-date'").fetchone()[0]);locked['status']='reviewed';save(con,locked)
@@ -565,18 +567,29 @@ def test_real_circle_presence_and_unit_recognition_regression():
         if point:found.append(point)
     assert len(found)==1 and found[0]['timestamp']==39.5
 
-def test_manual_confirmation_rejects_busy_circle_in_evidence_window(monkeypatch):
+def test_single_frame_manual_correction_when_ocr_missing(monkeypatch):
     import backend.main as main
-    import numpy as np
-    monkeypatch.setattr(main,'frame_at',lambda *a:np.full((240,320,3),200,dtype=np.uint8))
-    monkeypatch.setattr(main,'read_display',lambda image,mode,**kwargs:{'indicator':{'status':'present'}})
+    from backend.domain import reading_status
     with TestClient(app) as c:
-        login(c,'JY001');b=c.get('/api/balances').json()[0]
-        r=make_record(b,'busy-manual')
+        login(c,'JY001'); balance=c.get('/api/balances').json()[0]
+        r=make_record(balance,'single-frame')
+        r.update(readings=[],candidates=[],stability_policy='circle_absent_v1')
         with connect() as con:save(con,r)
-        body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'核对视频读数'}
-        response=c.put('/api/records/busy-manual/reading',json=body)
-        assert response.status_code==400 and '圆圈' in response.json()['detail']
+        path='/api/records/single-frame'
+        assert '/api/records/{ident}/evidence' not in app.openapi()['paths']
+        assert c.post(path+'/evidence',json={'timestamp':1,'reason':'test'}).status_code in (404,405)
+        calls=[]
+        def observe(record,timestamp,roi):
+            calls.append(timestamp)
+            return dict(parsed=None,confidence=0,indicator={'status':'unknown'})
+        monkeypatch.setattr(main,'read_evidence_frame',observe)
+        payload=dict(rule_index=0,roi=[0,0,1,1],timestamp=.5,value=balance['rules'][0]['nominal'],
+                     unit='g',review_token=c.get(path).json()['review_token'])
+        assert c.post(path+'/roi-reading',json=payload).status_code==200
+        result=c.get(path).json();row=result['readings'][0]
+        assert calls==[.5] and row['original']['value'] is None
+        assert row['value']==payload['value'] and row['stability_evidence']['status']=='manual_frame'
+        assert reading_status(result,0,1)['state']=='confirmed'
 
 def test_exact_cache_requires_identical_pixels_and_isolates_mutable_results():
     from backend.inference_runtime import ExactCache,image_key
@@ -666,14 +679,15 @@ def test_double_range_confirmation_is_independent_of_reading_status():
         login(client, 'JY001')
         balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP002')
         record = make_record(balance, 'range-confirmation')
-        assert assess(record) == '校验有效'  # Legacy per-reading confirmations still count.
+        assert assess(record) == '过程无效'
+        assert assess(dict(record,status='reviewed')) == '校验有效'
         for row in record['readings']:
             row['range_confirmed'] = False
         with connect() as con:
             save(con, record)
         path = '/api/records/range-confirmation'
         before = client.get(path).raise_for_status().json()
-        assert before['assessment_issues'] == ['视频未确认双量程切换']
+        assert before['assessment_issues'] == ['检验人员需提供按下量程切换键的视频帧']
         assert all(status['state'] == 'confirmed' for status in before['reading_statuses'])
         assert not before['range_confirmed'] and before['conclusion'] == '过程无效'
 
@@ -692,47 +706,53 @@ def test_double_range_confirmation_is_independent_of_reading_status():
 
         assert client.put(path + '/notes', json=checks | {'range_confirmed': False}).status_code == 400
         assert assessment_issues(client.get(path).raise_for_status().json()) == []
+        assert client.put(path + '/range-frame', json={'timestamp':0}).status_code == 409
+        client.post(path + '/submit').raise_for_status()
 
 
-def test_reviewer_can_confirm_missing_range_evidence_before_lock(monkeypatch):
-    import backend.main as main
+def test_operator_supplies_original_range_frame_before_review():
+    import cv2
+    import numpy as np
+    import hashlib
 
-    frames = []
-    monkeypatch.setattr(main, 'frame_at', lambda path, timestamp: frames.append((path.name, timestamp)))
     with TestClient(app) as client:
         login(client, 'JY001')
         balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP002')
-        record = make_record(balance, 'range-review-fallback')
-        record.update(status='pending', range_evidence={'status':'not_found'})
-        before_rows = copy.deepcopy(record['readings'])
+        record = make_record(balance, 'range-frame-flow')
+        record.update(range_evidence={'status':'unsupported'}, duration=2, video='switch.mp4')
+        writer = cv2.VideoWriter(str(DATA/'videos'/record['video']), cv2.VideoWriter_fourcc(*'mp4v'), 5, (160, 120))
+        assert writer.isOpened()
+        for i in range(10):
+            writer.write(np.full((120,160,3), i*20, dtype=np.uint8))
+        writer.release()
         with connect() as con:
             save(con, record)
-        path = '/api/records/range-review-fallback'
-        detail = client.get(path).raise_for_status().json()
-        body = {'timestamp':123.4, 'reason':'画面可见切换后的量程标志', 'review_token':detail['review_token']}
-        assert not detail['can_review_range']
-        assert client.post(path+'/range-review', json=body).status_code == 403
-
-        login(client, 'QY001')
-        assert client.get(path).raise_for_status().json()['can_review_range']
-        assert client.post(path+'/range-review', json=body | {'timestamp':200}).status_code == 400
-        assert client.post(path+'/range-review', json=body | {'reason':'   '}).status_code == 400
-        assert client.post(path+'/range-review', json=body | {'review_token':'0'*64}).status_code == 409
-        client.post(path+'/range-review', json=body).raise_for_status()
-        after = client.get(path).raise_for_status().json()
-        assert after['range_confirmed'] and not after['can_review_range']
-        assert after['conclusion'] == '校验有效' and after['status'] == 'pending'
-        assert after['readings'] == before_rows and after['range_evidence'] == {'status':'not_found'}
-        assert after['range_confirmation']['reviewer'] == 'QY001'
-        assert frames == [('test.mp4', 123.4)]
-        assert any(log['action']=='补核双量程切换' and log['target']==record['id']
-                   for log in client.get('/api/audit').raise_for_status().json())
-
-        with connect() as con:
-            saved = main.get_record(con, record['id'])
-            saved['status'] = 'reviewed'
-            save(con, saved)
-        assert client.post(path+'/range-review', json=body).status_code == 409
+        path = '/api/records/range-frame-flow'
+        endpoint = path+'/range-frame'
+        assert client.post(path+'/submit').status_code == 409
+        assert client.get(endpoint).status_code == 404
+        assert client.put(endpoint,json={'timestamp':2}).status_code == 400
+        preview = client.get(path+'/frame?t=1.2').raise_for_status().content
+        client.put(endpoint,json={'timestamp':0}).raise_for_status()
+        proof = client.put(endpoint,json={'timestamp':1.2}).raise_for_status().json()
+        assert proof['by'] == 'JY001' and proof['timestamp'] == 1.2
+        assert proof['sha256'] == hashlib.sha256(preview).hexdigest()
+        assert client.get(endpoint).content == preview
+        submitted = client.post(path+'/submit').raise_for_status().json()
+        assert submitted['status']=='pending' and submitted['conclusion']=='校验有效'
+        assert client.put(endpoint,json={'timestamp':0}).status_code == 409
+        assert client.post(path+'/identity-ocr').status_code == 409
+        login(client,'JY002')
+        assert client.get(endpoint).status_code == 403
+        login(client,'QY001')
+        assert client.get(endpoint).content == preview
+        assert client.put(endpoint,json={'timestamp':0}).status_code == 403
+        token = client.get(path).json()['review_token']
+        client.post(path+'/review',json={'action':'return','opinion':'请重新核对按键帧',
+                                        'conclusion':'校验有效','review_token':token}).raise_for_status()
+        login(client,'JY001')
+        client.put(endpoint,json={'timestamp':0.4}).raise_for_status()
+        assert client.get(endpoint).content != preview
 
 
 def test_range_video_requires_sustained_marker_after_high_range():
@@ -806,7 +826,7 @@ def test_unit_visible_evidence_requires_the_weight_unit():
     assert auto_accept_readings(r)['accepted']==8
 
 
-def test_partial_scan_accepts_only_complete_groups_corroborated_by_speech():
+def test_partial_scan_accepts_individual_weighings_corroborated_by_speech():
     from backend.acceptance import auto_accept_readings
     with TestClient(app) as client:
         login(client, 'JY001')
@@ -819,6 +839,9 @@ def test_partial_scan_accepts_only_complete_groups_corroborated_by_speech():
          'mass_g': balance['rules'][row['rule_index']]['nominal']}
         for row in record['readings']
     ]}
+    assert auto_accept_readings(record)['accepted'] == 4
+    assert record['readings'][3]['confirmed']
+    record['speech']['weighing_calls'][3]['mass_g'] = None
     assert auto_accept_readings(record)['accepted'] == 3
     assert not record['readings'][3]['confirmed']
     assert assess(record) == '过程无效'
@@ -841,7 +864,7 @@ def test_auto_verify_api_submit_and_locked_history():
         assert res.json()['speech']['weighing_calls'][0]['mass_g'] is None
         assert c.get('/api/records/auto-api').json()['assessment_issues']==[]
         assert c.post('/api/records/auto-api/submit').json()['conclusion']=='校验有效'
-        assert c.post('/api/records/auto-api/auto-verify').status_code==200
+        assert c.post('/api/records/auto-api/auto-verify').status_code==409
         assert c.get('/api/records/auto-api').json()['status']=='pending'
         locked=automatic_record(b,'auto-locked');locked['status']='reviewed'
         with connect() as con:save(con,locked)
@@ -902,7 +925,7 @@ def test_operator_read_scope_and_blank_manual_evidence(monkeypatch):
         login(c,'JY001');b=c.get('/api/balances').json()[0]
         r=make_record(b,'blank-proof');r['stability_policy']='circle_absent_v1'
         with connect() as con:save(con,r)
-        body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'blank proof regression'}
+        body={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'reason':'blank proof regression'}
         assert c.put('/api/records/blank-proof/reading',json=body).status_code==400
         login(c,'JY002')
         assert not any(x['id']=='blank-proof' for x in c.get('/api/records').json())
@@ -1369,7 +1392,7 @@ def test_manual_evidence_rejects_dark_screen_and_duplicate_plateau(monkeypatch,d
         login(c,'JY001');b=next(x for x in c.get('/api/balances').json() if x['code']=='TP001')
         r=make_record(b,'proof-boundary-'+str(dark));r['roi']=[0,0,1,1]
         with connect() as con:save(con,r)
-        response=c.put('/api/records/'+r['id']+'/reading',json={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'instrument_stability_confirmed':True,'reason':'verify distinct visual evidence'})
+        response=c.put('/api/records/'+r['id']+'/reading',json={'rule_index':0,'repeat':1,'candidate_id':'0-1','value':'200','unit':'g','evidence_confirmed':True,'reason':'verify distinct visual evidence'})
         assert response.status_code==400
         assert ('偏暗' if dark else '回零') in response.json()['detail']
 
@@ -1688,3 +1711,72 @@ def test_manual_shooting_date_is_independent():
         detail = client.get(path).json()
         assert detail['shooting_date_evidence']['date'] == '2026-10-26'
         assert detail['captured_at'] == r['captured_at']
+
+
+@pytest.mark.parametrize('suffix,start,value', [('164748', 98, '20.0001'), ('163741', 28, '199.9932')])
+def test_stable_decimal_window_on_local_displays(suffix, start, value):
+    from backend.vision import frame_at, detect, crop, read_display
+    path = Path(__file__).resolve().parents[1] / 'video' / f'VID_20261124_{suffix}.mp4'
+    if not path.exists():
+        pytest.skip('Local calibration video unavailable')
+    collector = StableCollector()
+    for step in range(5):
+        timestamp = start + step / 2
+        frame = frame_at(path, timestamp)
+        patch = crop(frame, detect(frame))
+        result = read_display(patch, maximum='220')
+        assert result['parsed'] == (value, 'g')
+        found = collector.feed(timestamp, result['parsed'], result['confidence'],
+                               instrument_stable=result['indicator']['status'] == 'absent')
+    assert found and found['timestamp'] == start + 2
+
+
+def test_roi_insert_between_existing_readings(monkeypatch):
+    import backend.main as main
+    box = [.12, .58, .85, .78]
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'TP001')
+        r = make_record(balance, 'roi-time-insertion')
+        r['readings'] = r['readings'][:2] + r['readings'][3:4]
+        for row, timestamp in zip(r['readings'], (10, 50, 90)):
+            row['timestamp'] = timestamp
+        with connect() as con:
+            save(con, r)
+        path = '/api/records/' + r['id']
+        token = client.get(path).json()['review_token']
+        payload = dict(roi=box, timestamp=30, rule_index=0, value='200', unit='g', review_token=token)
+        def observe(record, timestamp, roi):
+            assert roi == box
+            value = '200' if 28 <= timestamp <= 30 else '0'
+            return dict(parsed=(value, 'g'), confidence=.99, indicator={'status':'absent'})
+        monkeypatch.setattr(main, 'read_evidence_frame', observe)
+        result = client.post(path+'/roi-reading', json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()['repeat'] == 2
+        detail = client.get(path).json()
+        assert [(x['rule_index'], x['repeat'], x['timestamp']) for x in detail['readings']] == [
+            (0, 1, 10), (0, 2, 30), (0, 3, 50), (1, 1, 90)]
+        assert detail['readings'][1]['original']['roi'] == box
+        assert detail['readings'][2]['candidate_id'] == r['readings'][1]['candidate_id']
+        assert client.post(path+'/roi-reading', json=payload).status_code == 409
+        payload['review_token'] = detail['review_token']
+        assert client.post(path+'/roi-reading', json=payload).status_code == 409
+        payload.update(rule_index=1, timestamp=60, value='50.001')
+        assert client.post(path+'/roi-reading', json=payload).status_code == 200
+        added = next(x for x in client.get(path).json()['readings'] if x['timestamp'] == 60)
+        assert added['value'] == '50.001' and added['original']['value'] == '0'
+
+
+def test_generic_display_requires_both_strokes_to_restore_final_one(monkeypatch):
+    import numpy as np
+    from backend import vision
+    digits = {'text':'100.000', 'confidence':.99, 'box':[[80,10],[240,10],[240,70],[80,70]]}
+    unit = {'text':'g', 'confidence':.99, 'box':[[295,35],[309,35],[309,65],[295,65]]}
+    monkeypatch.setattr(vision, 'ocr', lambda *args, **kwargs: [digits, unit])
+    image = np.full((100,330,3), 180, dtype=np.uint8)
+    assert vision.read_display(image)['parsed'] == ('100.000', 'g')
+    image[22:38,252:258] = 30
+    assert vision.read_display(image)['parsed'] == ('100.000', 'g')
+    image[42:58,251:257] = 30
+    assert vision.read_display(image)['parsed'] == ('100.0001', 'g')

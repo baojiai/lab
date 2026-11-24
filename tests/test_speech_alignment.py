@@ -71,3 +71,10 @@ def test_split_mass_uses_adjacent_number_and_never_reuses_old_group():
     assert [(x['mass_g'], x['repeat']) for x in extract_calls(segments)] == [
         ('100', 1), (None, 1), ('20', 2), ('2', 1), ('2', 2),
     ]
+
+
+def test_transcribed_mass_homophone_requires_an_explicit_repeat():
+    from backend.speech_calls import extract_calls
+    segments = [{'start': 30, 'end': 32, 'text': '200课第一次'},
+                {'start': 60, 'end': 62, 'text': '20课的资料，第一次'}]
+    assert [call['mass_g'] for call in extract_calls(segments)] == ['200', None]

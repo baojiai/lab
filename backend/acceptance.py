@@ -3,7 +3,7 @@ from collections import Counter
 from math import isfinite
 from backend.domain import grams, stability_mode, stable_indicator_status, expected_slots, range_operation_confirmed
 
-POLICY='stable_ocr_v1'
+POLICY='stable_ocr_v2'
 
 def auto_accept_readings(record):
     from backend.speech_calls import associate_calls,align_partial_repeats
@@ -35,10 +35,11 @@ def auto_accept_readings(record):
             start,end=float(proof['window_start']),float(proof['window_end'])
             timestamp=float(c['timestamp']);confidence=float(c['confidence'])
             speech = row.get('speech_evidence', {})
-            partial_group_match = (all_candidates_assigned and len(rows) < len(expected)
-                                   and row['rule_index'] in complete_groups
-                                   and speech.get('status') == 'matched' and speech.get('mass_g') is not None)
-            valid=((unambiguous or partial_group_match) and (speech.get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
+            partial_match = False
+            if all_candidates_assigned and len(rows) < len(expected) and speech.get('status') == 'matched' and speech.get('mass_g') is not None:
+                close_call = -5 <= timestamp - speech['timestamp'] <= 12
+                partial_match = row['rule_index'] in complete_groups or close_call
+            valid=((unambiguous or partial_match) and (speech.get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
                    and record.get('stability_policy')==mode+'_v1'
                    and proof.get('mode')==mode and proof.get('status')=='verified'
                    and proof.get('indicator')==stable_indicator_status(mode) and end-start>=2-1e-6

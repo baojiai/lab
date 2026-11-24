@@ -42,6 +42,50 @@ def recover_decimal(image, line):
     return None
 
 
+def recover_display_decimal(image, line):
+    """Locate a physical dot and count the digit columns on either side."""
+    text = line['text'].strip()
+    digits = text.lstrip('+-')
+    box = np.asarray(line['box'])
+    left, top = np.maximum(0, np.floor(box.min(axis=0)).astype(int))
+    right, bottom = np.ceil(box.max(axis=0)).astype(int)
+    patch = image[top:bottom, left:right]
+    height = patch.shape[0]
+    if height < 20 or not patch.size:
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    polarity = cv2.THRESH_BINARY if np.median(gray) < 128 else cv2.THRESH_BINARY_INV
+    threshold, mask = cv2.threshold(gray, 0, 255, polarity | cv2.THRESH_OTSU)
+    # A shallow bridge of anti-aliased pixels can join the dot to a segment.
+    foreground = np.percentile(gray, 95 if polarity == cv2.THRESH_BINARY else 5)
+    _, dot_mask = cv2.threshold(gray, threshold + .3 * (foreground - threshold), 255, polarity)
+    stats = cv2.connectedComponentsWithStats(dot_mask)[2][1:]
+    dots = [x + w / 2 for x, y, w, h, area in stats
+            if .035 * height <= w <= .13 * height and .035 * height <= h <= .12 * height
+            and .68 * height <= y and .65 <= w / h <= 1.7 and area >= .48 * w * h]
+    if len(dots) != 1:
+        return None
+    band = mask[int(.22 * height):int(.84 * height)]
+    occupied = (band > 0).sum(axis=0) > .035 * height
+    spans = np.flatnonzero(np.diff(np.r_[False, occupied, False])).reshape(-1, 2)
+    # Thin outlines on a digit can be separated from it by a few pixels.
+    groups = []
+    for start, end in spans:
+        if groups and start - groups[-1][1] <= .016 * height:
+            groups[-1][1] = end
+        else:
+            groups.append([start, end])
+    if len(groups) != len(digits):
+        return None
+    centers = [(start + end) / 2 for start, end in groups]
+    places = sum(center > dots[0] for center in centers)
+    if not 0 < places < len(digits):
+        return None
+    if not groups[-places-1][1] - .10 * height <= dots[0] <= groups[-places][0] + .10 * height:
+        return None
+    return text[:-places] + '.' + text[-places:]
+
+
 def recover_final_one(image, line):
     """The thin final 1 can fall outside OCR's detected text box."""
     text = line['text'].strip()

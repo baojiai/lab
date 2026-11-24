@@ -8,21 +8,23 @@ export function identityPanel(r,edit,ui){
  return identity;
 }
 
-export function instrumentChecksPanel(r,edit,{panel,esc,btn,date}){
+export function instrumentChecksPanel(r,edit,{panel,esc,btn,date,canEditRemark}){
  const checks=r.checks||{};
  const items=[['天平清洁',!!checks.clean,checks.clean?'已确认清洁':'尚未确认'],['水平调节',!!checks.level,checks.level?'已确认水平':'尚未确认'],['内部校正',['是','NA'].includes(checks.internal),checks.internal==='是'?'已通过':checks.internal==='NA'?'不适用 NA':checks.internal==='否'?'未通过':'尚未确认']];
  const range=r.range_evidence;
  const confirmation=r.range_confirmation;
- const rangeLabels={verified:'视频已识别 120 g → 41 g',not_found:'视频未识别到切换证据',unsupported:'当前天平未配置视频识别'};
- if(r.balance.dual)items.push(['双量程切换',r.range_confirmed,confirmation?'已人工补核':rangeLabels[range?.status]||(r.range_confirmed?'历史确认':'尚无视频识别结果')]);
+ const frame=r.range_frame;
+ const rangeLabel=range?.status==='verified'?'视频已识别 120 g → 41 g':frame?'已提供切换按键帧':r.range_confirmed?(confirmation?'已人工补核':'历史确认'):'待检验人员提供切换按键帧';
+ if(r.balance.dual)items.push(['双量程切换',r.range_confirmed,rangeLabel]);
  const complete=items.every(x=>x[1]);
- const action=edit?btn(r.status==='pending'?'修改仪器状态与备注':'核对仪器状态','notes','instrument-shortcut'):'';
- const evidenceTime=confirmation?.timestamp??(range?.status==='verified'?range.timestamp:null);
+ const action=edit?btn('核对仪器状态','notes','instrument-shortcut'):canEditRemark?btn('修改备注','notes','instrument-shortcut'):'';
+ const capture=edit&&r.balance.dual&&range?.status!=='verified'?btn(frame?'更换切换按键帧':'提供切换按键帧','range-frame'):'';
+ const evidenceTime=frame?.timestamp??(range?.status==='verified'?range.timestamp:confirmation?.timestamp);
  const rangeVideo=Number.isFinite(evidenceTime)
   ? `<button class="evidence-link" data-identity-time="${evidenceTime}">查看切换证据 ${evidenceTime.toFixed(1)} 秒</button>` : '';
- const rangeReview=r.can_review_range?btn('补核量程切换','range-review'):'';
+ const savedFrame=frame?`<details class="range-frame"><summary>查看已保存的切换按键帧</summary><img loading="lazy" src="/api/records/${encodeURIComponent(r.id)}/range-frame" alt="检验人员选取的量程切换按键画面"><p>视频 ${frame.timestamp.toFixed(3)} 秒 · ${esc(frame.name)} · ${date(frame.at)}</p></details>`:'';
  const retry=edit&&r.can_retry_video_analysis?btn('重新识别视频','retry-video'):'';
- return panel('仪器状态确认',`<div class="panel-body"><div class="instrument-checks${r.balance.dual ? ' has-range-check' : ''}">${items.map(([name,ready,label])=>`<div class="instrument-check ${ready?'ready':'needs-attention'}"><strong>${ready?'✓':'!'} ${name}</strong><span>${esc(label)}</span></div>`).join('')}</div>${rangeVideo||rangeReview||retry?`<div class="actions">${rangeVideo}${rangeReview}${retry}</div>`:''}${confirmation?`<p class="section-note">量程补核：${esc(confirmation.name)} · ${date(confirmation.at)} · ${esc(confirmation.reason)}</p>`:''}<p class="section-note">备注：${esc(r.notes||'无')}</p>${r.checks_confirmation?`<p class="section-note">确认人：${esc(r.checks_confirmation.name)} · ${date(r.checks_confirmation.at)}</p>`:''}</div>`,`${action}<span class="tag ${complete?'':'red'}">${complete?'已完整确认':'尚未完整确认'}</span>`);
+ return panel('仪器状态确认',`<div class="panel-body"><div class="instrument-checks${r.balance.dual ? ' has-range-check' : ''}">${items.map(([name,ready,label])=>`<div class="instrument-check ${ready?'ready':'needs-attention'}"><strong>${ready?'✓':'!'} ${name}</strong><span>${esc(label)}</span></div>`).join('')}</div>${savedFrame}${rangeVideo||retry?`<div class="actions">${rangeVideo}${retry}</div>`:''}${confirmation?`<p class="section-note">量程补核：${esc(confirmation.name)} · ${date(confirmation.at)} · ${esc(confirmation.reason)}</p>`:''}<p class="section-note">备注：${esc(r.notes||'无')}</p>${r.checks_confirmation?`<p class="section-note">确认人：${esc(r.checks_confirmation.name)} · ${date(r.checks_confirmation.at)}</p>`:''}</div>`,`${action}${capture}<span class="tag ${complete?'':'red'}">${complete?'已完整确认':'尚未完整确认'}</span>`);
 }
 
 export function bindIdentityOcr(r,ui){

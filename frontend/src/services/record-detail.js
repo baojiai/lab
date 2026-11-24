@@ -2,6 +2,7 @@ import { workbench, bindWorkbench } from '../../reference-workbench.js';
 import { identityPanel, instrumentChecksPanel, bindIdentityOcr } from '../../identity-status.js';
 import { speechPanel, bindSpeech } from '../../speech.js';
 import { verificationPanel } from '../../verification.js';
+import { selectReading } from '../../workstation.js';
 import { openRoiDialog } from '../../roi.js';
 import { minuteTime } from '../../record-time.js';
 import { statuses } from '../services/state.js';
@@ -31,8 +32,8 @@ export function mountRecordDetail(root, id, ui) {
     '">' +
     esc(statuses[s] || s) +
     '</span>';
-  function roiDialog(r) {
-    openRoiDialog(r, { $, modal, api, navigate, on, esc });
+  function roiDialog(r, refreshBalance = false) {
+    openRoiDialog(r, { $, modal, api, on, esc, toast, updateRecord: () => detailView(false, true) }, refreshBalance);
   }
   function evidenceVideo(r) {
     return `<details class="record-form-video"><summary>查看原视频</summary>
@@ -62,14 +63,16 @@ export function mountRecordDetail(root, id, ui) {
       internal: fd.get('internal'),
     });
     await navigate('detail', r.id);
-    toast(r.status === 'pending' ? '修改已保存，仍在待复核列表中' : '核对结果已保存');
+    toast('核对结果已保存');
   }
   function showFailure(title, reasons, r, { edit = false, identityReview = false } = {}) {
     const instrument = edit && (!r.checks.clean || !r.checks.level || !['是', 'NA'].includes(r.checks.internal));
     const actions = [];
     if (identityReview) actions.push(['identity', '核对视频身份']);
-    if (r?.can_review_range) actions.push(['range-review', '补核量程切换']);
+    if (edit && r.balance.dual && !r.range_confirmed) actions.push(['range-frame', '提供切换按键帧']);
     if (edit && (!r.captured_at || r.date_confirmed === false)) actions.push(['shooting-date', '核对拍摄日期']);
+    if (edit && r.unmatched_mass_count && !r.readings.length && r.status === 'confirming')
+      actions.push(['refresh-plan', '核对最新设备方案并重新分析']);
     if (edit && r.status === 'failed') actions.push(['roi', '核对显示区域']);
     const readings = edit ? (r.reading_statuses || []).filter((row) => row.state === 'attention') : [];
     const moreReasons = reasons.slice(4);
@@ -120,6 +123,11 @@ export function mountRecordDetail(root, id, ui) {
       const button = event.target.closest('[data-failure-action], [data-failure-reading]');
       if (!button) return;
       if (button.dataset.failureAction) {
+        if (button.dataset.failureAction === 'refresh-plan') {
+          dialog.close();
+          roiDialog(r, true);
+          return;
+        }
         const action = root.querySelector(`[data-action="${button.dataset.failureAction}"]`);
         if (!action) return;
         dialog.close();
@@ -132,7 +140,7 @@ export function mountRecordDetail(root, id, ui) {
       const candidates = availableReadingEvidence(r, i, j);
       dialog.close();
       if (!candidates.length) {
-        root.querySelector('[data-action="evidence"]')?.click();
+        roiDialog(r);
         return;
       }
       if (reading) $('#video').currentTime = reading.timestamp;
@@ -155,7 +163,10 @@ export function mountRecordDetail(root, id, ui) {
       (['confirming', 'returned', 'pending', 'reviewed'].includes(r.status) &&
         ['过程无效', '天平异常'].includes(r.conclusion))
     ) {
-      const reasons = [...new Set([...issues, ...(r.ocr_warnings || []), ...taskReasons])];
+      const warnings = r.ocr_warnings || [];
+      const reasons = [...new Set(r.unmatched_mass_count
+        ? [...warnings, ...issues, ...taskReasons]
+        : [...issues, ...warnings, ...taskReasons])];
       showFailure(
         '校验未通过 · ' + r.conclusion,
         reasons.length ? reasons : [r.conclusion],
@@ -166,27 +177,29 @@ export function mountRecordDetail(root, id, ui) {
       showFailure('视频识别异常', taskReasons, r, permissions);
     }
   }
-  function showUnavailableRecord(error) {
+  function showUnavailableRecord(error, showEntryNotice = false) {
     root.innerHTML = panel(
       '视频核验结果',
       `<div class="panel-body" role="alert">${esc(error.message)}</div><div class="panel-body"><button data-back-records>返回校验记录</button></div>`
     );
     on('[data-back-records]', 'click', () => navigate('records'));
-    if (error.status === 409) showFailure('视频核验失败', [error.message]);
+    if (showEntryNotice && error.status === 409) showFailure('视频核验失败', [error.message]);
   }
-  async function detailView() {
+  let currentRecord, loadVersion = 0;
+  async function detailView(showEntryNotice = false, keepVideo = false) {
+    if (route !== 'detail') return;
     clearInterval(timer);
-    const id = selected;
+    const id = selected, version = ++loadVersion;
     let r;
     try {
       r = await api('/records/' + id);
     } catch (error) {
-      if (route !== 'detail' || selected !== id) return;
+      if (route !== 'detail' || selected !== id || version !== loadVersion) return;
       if (error.status !== 409) throw error;
-      showUnavailableRecord(error);
+      showUnavailableRecord(error, showEntryNotice);
       return;
     }
-    if (route !== 'detail' || selected !== id) return;
+    if (route !== 'detail' || selected !== id || version !== loadVersion) return;
     const active =
       r.identity_ocr?.status === 'running'
         ? r.identity_ocr
@@ -198,7 +211,19 @@ export function mountRecordDetail(root, id, ui) {
               ? r.stability_review
               : null;
     if (active) {
-      $('#content').innerHTML =
+      if (keepVideo) {
+        const tools = root.querySelector('.video-tools');
+        const roiButton = tools.querySelector('[data-action="roi"]');
+        if (roiButton) roiButton.disabled = true;
+        let progress = tools.querySelector('[data-analysis-progress]');
+        if (!progress) {
+          progress = document.createElement('p');
+          progress.dataset.analysisProgress = '';
+          progress.setAttribute('role', 'status');
+          tools.append(progress);
+        }
+        progress.textContent = (active.message || active.stage) + ' · ' + (active.progress || 0) + '%';
+      } else $('#content').innerHTML =
         head('正在识别视频', '') +
         panel(
           '处理进度',
@@ -206,8 +231,8 @@ export function mountRecordDetail(root, id, ui) {
         );
       timer = setTimeout(
         () =>
-          detailView().catch((error) => {
-            if (!root.isConnected || route !== 'detail' || selected !== id) return;
+          detailView(false, keepVideo).catch((error) => {
+            if (!root.isConnected || route !== 'detail' || selected !== id || version !== loadVersion) return;
             if (error.status === 404) showUnavailableRecord(error);
             else toast(error.message);
           }),
@@ -215,15 +240,19 @@ export function mountRecordDetail(root, id, ui) {
       );
       return;
     }
-    const edit =
-      me.role === 'operator' &&
-      (r.operator === me.code || (me.previous_codes || []).includes(r.operator)) &&
-      ['confirming', 'returned', 'failed', 'pending', 'identity_pending'].includes(r.status);
+    const owner = me.role === 'operator' && (r.operator === me.code || (me.previous_codes || []).includes(r.operator));
+    const edit = owner && ['confirming', 'returned', 'failed', 'identity_pending'].includes(r.status);
+    const canEditRemark = owner && r.status === 'pending';
     const identityReview =
       me.role === 'reviewer' &&
       r.identity_review_required &&
       ['confirming', 'returned', 'failed', 'identity_pending'].includes(r.status);
-    $('#content').innerHTML =
+    const selectedSlot = keepVideo && root.querySelector('[data-slot].is-selected')?.dataset.slot;
+    const selectedCandidate = selectedSlot && currentRecord.readings.find(
+      row => `${row.rule_index}-${row.repeat}` === selectedSlot
+    )?.candidate_id;
+    currentRecord = r;
+    const markup =
       head(
         r.balance.code + ' 校验核对',
         `<span class="record-number">${r.record_no ? '记录编号：' + esc(r.record_no) : '临时视频 · 待核对编号'}</span><span class="record-dates"><span>拍摄日期：${esc(r.shooting_date_evidence?.date || '待核对')}${r.shooting_date_evidence?.source === 'speech' ? '（视频口述）' : ''} ${edit ? btn('核对拍摄日期', 'shooting-date') : ''}</span><span>校验时间：${esc(minuteTime(r.calibration_time))}</span><span>上传时间：${esc(minuteTime(r.imported_at))}</span></span><span class="record-owner">${esc(r.operator_name)} ${esc(r.operator_current_code || r.operator)} · ${esc(r.balance.unique)}</span>`,
@@ -240,9 +269,38 @@ export function mountRecordDetail(root, id, ui) {
         speechPanel,
         verificationPanel,
         role: me.role,
+        canEditRemark,
         identityReview,
       });
-    bindWorkbench(r, { on, navigate });
+    const scroller = root.closest('.main') || document.scrollingElement;
+    const scrollTop = scroller.scrollTop;
+    const pageY = window.scrollY;
+    const expandedGroups = keepVideo ? [...root.querySelectorAll('[data-weight-group][aria-expanded="true"]')].map(el => el.dataset.weightGroup) : [];
+    const disclosureKey = el => el.parentElement.className || el.textContent;
+    const openDetails = keepVideo ? [...root.querySelectorAll('details[open] > summary')].map(disclosureKey) : [];
+    if (keepVideo) {
+      // Keep the connected media element and all its controls in their original DOM position.
+      const fresh = document.createElement('template');
+      fresh.innerHTML = markup;
+      const grid = root.querySelector('.reference-detail');
+      const nextGrid = fresh.content.querySelector('.reference-detail');
+      for (const el of [...root.children]) if (el !== grid) el.remove();
+      for (const el of [...fresh.content.children]) if (el !== nextGrid) grid.before(el);
+      for (const el of [...grid.children]) if (!el.matches('.detail-video')) el.remove();
+      for (const el of [...nextGrid.children]) if (!el.matches('.detail-video')) grid.append(el);
+      root.querySelector('[data-analysis-progress]')?.remove();
+      const roiButton = root.querySelector('[data-action="roi"]');
+      if (roiButton) roiButton.disabled = !edit;
+    } else root.innerHTML = markup;
+    bindWorkbench(r, { on, navigate }, keepVideo);
+    if (keepVideo) {
+      for (const summary of root.querySelectorAll('details:not(.video-tools) > summary'))
+        if (openDetails.includes(disclosureKey(summary))) summary.parentElement.open = true;
+      for (const index of expandedGroups) root.querySelector(`[data-weight-group="${index}"]`)?.click();
+      if (selectedCandidate) selectReading(r, r.readings.find(row => row.candidate_id === selectedCandidate));
+      scroller.scrollTop = scrollTop;
+      if (window.scrollY !== pageY) window.scrollTo(window.scrollX, pageY);
+    }
     on('[data-action="auto-verify"]', 'click', async () => {
       await api(`/records/${r.id}/auto-verify`, 'POST');
       await navigate('detail', r.id);
@@ -265,7 +323,7 @@ export function mountRecordDetail(root, id, ui) {
           if (edit) readingDialog(r, +el.dataset.ri, +el.dataset.repeat, x);
         })
     );
-    on('[data-action="roi"]', 'click', () => roiDialog(r));
+    if (!keepVideo) on('[data-action="roi"]', 'click', () => roiDialog(currentRecord));
     on('[data-action="trend"]', 'click', () => navigate('trends', r.id));
     on('[data-action="pdf"]', 'click', () => download('/reports?kind=daily&record_id=' + r.id));
     on('[data-action="identity"]', 'click', () =>
@@ -300,84 +358,79 @@ export function mountRecordDetail(root, id, ui) {
         }
       )
     );
-    on('[data-action="evidence"]', 'click', () => {
-      formModal(
-        '定位原视频称量证据',
-        evidenceVideo(r) +
-          '<button type="button" id="use-reading-evidence-time">采用当前画面时间</button>' +
-          field(
-            '证据时间',
-            `<input name="timestamp" type="number" min="0" max="${r.duration - 0.1}" step="0.1" value="${$('#video').currentTime.toFixed(1)}" required>`
-          ) +
-          field(
-            '定位原因',
-            '<textarea name="reason" minlength="3" required placeholder="例如：OCR漏读，第2次称量稳定画面"></textarea>'
-          ),
-        async (fd) => {
-          const b = Object.fromEntries(fd);
-          b.timestamp = +b.timestamp;
-          await api(`/records/${r.id}/evidence`, 'POST', b);
-          await navigate('detail', r.id);
-          toast('证据已保存，请点击相应称量格确认示值');
-        }
-      );
-      positionEvidenceVideo($('#video').currentTime);
-      on('#use-reading-evidence-time', 'click', () => {
-        const video = modal.querySelector('.record-form-video video');
-        video.pause();
-        const time = modal.querySelector('[name="timestamp"]');
-        time.value = (Math.min(Math.floor(video.currentTime * 10), Math.floor(Number(time.max) * 10)) / 10).toFixed(1);
-      });
-    });
     on('[data-action="notes"]', 'click', () =>
       formModal(
-        '核对仪器状态',
-        instrumentFields(r) +
-          field('备注', `<textarea name="notes">${esc(r.notes)}</textarea>`),
-        (fd) => saveInstrument(r, fd, fd.get('notes'))
+        canEditRemark ? '修改备注' : '核对仪器状态',
+        (canEditRemark ? '' : instrumentFields(r)) +
+          field('备注', `<textarea name="notes" maxlength="2000">${esc(r.notes)}</textarea>`),
+        async (fd) => {
+          if (!canEditRemark) return saveInstrument(r, fd, fd.get('notes'));
+          await api(`/records/${r.id}/notes`, 'PUT', { notes: fd.get('notes') });
+          await detailView(false, true);
+          toast('备注已保存');
+        }
       )
     );
     on('[data-action="retry-video"]', 'click', async () => {
       await api(`/records/${r.id}/analyze`, 'POST', { roi: r.roi, retry: true });
       await navigate('detail', r.id);
     });
-    on('[data-action="range-review"]', 'click', () => {
+    on('[data-action="range-frame"]', 'click', () => {
       const start = $('#video').currentTime;
       $('#video').pause();
+      let selectedTime;
       formModal(
-        '补核量程切换',
-        `<div class="video-stage"><video id="range-review-video" src="/api/records/${encodeURIComponent(r.id)}/video" controls playsinline preload="metadata" style="height:min(32vh, 280px)"></video></div>` +
-          '<p>找到能证实量程切换的画面，记录视频时间和看到的依据。</p>' +
-          field('证据时间 秒', `<input name="timestamp" type="number" min="0" max="${r.duration}" step="0.1" required>`) +
-          '<button type="button" id="use-range-review-time">采用当前画面时间</button>' +
-          field('切换依据', '<textarea name="reason" minlength="3" maxlength="500" required></textarea>'),
-        async (fd) => {
-          await api(`/records/${r.id}/range-review`, 'POST', {
-            timestamp: Number(fd.get('timestamp')),
-            reason: fd.get('reason'),
-            review_token: r.review_token,
-          });
-          await navigate('detail', r.id);
-          toast('量程补核已保存');
+        '选取量程切换按键帧',
+        `<p>找到按下天平量程切换键的瞬间，截取并核对画面后保存。</p>
+         <div class="video-stage"><video src="/api/records/${encodeURIComponent(r.id)}/video" controls playsinline preload="auto" style="height:min(32vh, 280px)"></video></div>
+         <button type="button" id="capture-range-frame">截取当前帧</button>
+         <div class="range-frame" aria-live="polite"></div>`,
+        async () => {
+          if (selectedTime === undefined) throw new Error('请先截取并核对切换按键帧');
+          await api(`/records/${r.id}/range-frame`, 'PUT', { timestamp: selectedTime });
+          await detailView(false, true);
+          toast('切换按键帧已保存');
         },
-        '确认量程切换'
+        '保存证据帧'
       );
-      const video = modal.querySelector('#range-review-video');
-      const time = modal.querySelector('[name="timestamp"]');
+      const video = modal.querySelector('video');
+      const preview = modal.querySelector('.range-frame');
+      const save = modal.querySelector('.dialog-footer button');
+      save.disabled = true;
       video.addEventListener('loadedmetadata', () => { video.currentTime = start; }, { once: true });
       modal.addEventListener('close', () => video.pause(), { once: true });
-      on('#use-range-review-time', 'click', () => {
+      on('#capture-range-frame', 'click', () => {
         video.pause();
-        time.value = Math.min(Math.floor(video.currentTime * 10), Math.ceil(r.duration * 10) - 1) / 10;
-      });
-      time.addEventListener('change', () => {
-        if (time.validity.valid && time.value !== '') video.currentTime = Number(time.value);
+        selectedTime = undefined;
+        save.disabled = true;
+        if (video.readyState < 2 || video.seeking || video.currentTime >= r.duration) {
+          preview.textContent = '请定位到视频中清晰可见的按键画面后再截取';
+          return;
+        }
+        const timestamp = video.currentTime;
+        const image = new Image();
+        image.alt = '待保存的量程切换按键帧';
+        preview.replaceChildren(`视频 ${timestamp.toFixed(3)} 秒`, image);
+        image.onload = () => {
+          if (!preview.contains(image)) return;
+          selectedTime = timestamp;
+          save.disabled = false;
+        };
+        image.onerror = () => {
+          if (preview.contains(image)) preview.textContent = '无法读取该帧，请重新截取';
+        };
+        image.src = `/api/records/${encodeURIComponent(r.id)}/frame?t=${timestamp}`;
       });
     });
     on('[data-action="submit"]', 'click', async () => {
+      if (r.balance.dual && !r.range_confirmed) {
+        toast('请先提供按下量程切换键的视频帧');
+        root.querySelector('[data-action="range-frame"]')?.click();
+        return;
+      }
       if (
         !confirm(
-          `当前结论：${r.conclusion}。${r.assessment_issues?.length ? '\n当前需关注：\n' + r.assessment_issues.map((x) => '• ' + x).join('\n') : ''}\n提交后、复核确认前仍可修改本人记录。确认按此结论提交？`
+          `当前结论：${r.conclusion}。${r.assessment_issues?.length ? '\n当前需关注：\n' + r.assessment_issues.map((x) => '• ' + x).join('\n') : ''}\n提交后仅可修改备注。确认提交复核？`
         )
       )
         return;
@@ -404,7 +457,7 @@ export function mountRecordDetail(root, id, ui) {
       );
     bindIdentityOcr(r, { $, on, api, navigate });
     bindSpeech(r, edit, { $, on, download, formModal, field, api, navigate, esc });
-    showRecordFailure(r, { edit, identityReview });
+    if (showEntryNotice) showRecordFailure(r, { edit, identityReview });
     if (
       r.status === 'analyzing' ||
       r.speech?.status === 'running' ||
@@ -429,13 +482,14 @@ export function mountRecordDetail(root, id, ui) {
   }
   function readingDialog(r, i, j, x) {
     const available = availableReadingEvidence(r, i, j);
+    if (!available.length) return roiDialog(r);
     formModal(
       `${esc(r.balance.rules[i].nominal)}g · 第${j}次称量`,
       evidenceVideo(r) + field(
         '选择视频证据',
         `<select name="candidate_id" required><option value="">请选择证据</option>${available.map((c) => `<option value="${c.id}" ${x?.candidate_id === c.id ? 'selected' : ''}>${c.timestamp.toFixed(1)}秒 · ${esc(c.value ? c.value + c.unit : c.source)}</option>`).join('')}</select>`
       ) +
-        `<div class="grid2">${field('当前确认示值', `<input name="value" value="${esc(x?.value || '')}" required inputmode="decimal">`)}${field('实际显示单位', `<select name="unit"><option ${x?.unit === 'g' ? 'selected' : ''}>g</option><option ${x?.unit === 'mg' ? 'selected' : ''}>mg</option></select>`)}</div><label><input type="checkbox" name="evidence_confirmed" required>已播放视频，确认本次称量存在且示值稳定</label><label><input type="checkbox" name="instrument_stability_confirmed" required>已确认${r.balance.stability_indicator === 'unit_visible' ? '屏幕显示重量单位' : '左上方圆圈消失'}，且读数保持稳定至少2秒</label>` +
+        `<div class="grid2">${field('当前确认示值', `<input name="value" value="${esc(x?.value || '')}" required inputmode="decimal">`)}${field('实际显示单位', `<select name="unit"><option ${x?.unit === 'g' ? 'selected' : ''}>g</option><option ${x?.unit === 'mg' ? 'selected' : ''}>mg</option></select>`)}</div><label><input type="checkbox" name="evidence_confirmed" required>已播放视频，确认本次称量和填写的示值</label>` +
         field(
           '确认依据 / 修改原因',
           '<textarea name="reason" minlength="3" required placeholder="描述视频中实际读数与核对依据"></textarea>'
@@ -445,7 +499,6 @@ export function mountRecordDetail(root, id, ui) {
         b.rule_index = i;
         b.repeat = j;
         b.evidence_confirmed = fd.has('evidence_confirmed');
-        b.instrument_stability_confirmed = fd.has('instrument_stability_confirmed');
         await api(`/records/${r.id}/reading`, 'PUT', b);
         await navigate('detail', r.id);
       }
@@ -464,7 +517,7 @@ export function mountRecordDetail(root, id, ui) {
     });
   }
 
-  const ready = detailView();
+  const ready = detailView(ui.showEntryNotice);
   return {
     ready,
     dispose() {

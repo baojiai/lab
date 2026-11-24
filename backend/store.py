@@ -9,7 +9,7 @@ from datetime import datetime
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.getenv('BALANCE_DATA', str(ROOT / 'data'))).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
-for folder in ('videos', 'evidence', 'reports', 'signatures'):
+for folder in ('videos', 'reports', 'signatures'):
     (DATA / folder).mkdir(exist_ok=True)
 
 def now():
@@ -39,6 +39,7 @@ def init():
         CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,code TEXT,expires REAL);
         CREATE TABLE IF NOT EXISTS balances(code TEXT PRIMARY KEY,body TEXT);
         CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,body TEXT);
+        CREATE TABLE IF NOT EXISTS range_frames(record_id TEXT PRIMARY KEY,jpeg BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,actor TEXT,action TEXT,target TEXT,detail TEXT);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
         CREATE TABLE IF NOT EXISTS user_code_aliases(old_code TEXT PRIMARY KEY COLLATE NOCASE,code TEXT NOT NULL);
@@ -67,9 +68,12 @@ def init():
                     body['rules'].append(dict(nominal=str(w),lower=str(d*Decimal('.9995')),upper=str(d*Decimal('1.0005')),range='120g量程' if w==100 else ('41g量程' if dual else '单量程')))
                 con.execute('INSERT INTO balances VALUES(?,?)',(code,json.dumps(body,ensure_ascii=False)))
         # 单进程服务重启后不把中断任务误显示为仍在执行。
+        from backend.domain import range_operation_confirmed
         for row in con.execute('SELECT id,body FROM records').fetchall():
             r=json.loads(row['body'])
             if r['status']!='reviewed':
+                if r.get('conclusion') in ('校验有效','天平异常') and not range_operation_confirmed(r):
+                    save(con,r)
                 invalidated=[]
                 for reading in r.get('readings',[]):
                     proof=reading.get('stability_evidence',{})

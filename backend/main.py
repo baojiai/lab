@@ -19,7 +19,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 import cv2
 from backend.store import ROOT, DATA, connect, init, now, save, get_record, audit, password_hash, verify, canonical_code, public_user
-from backend.domain import grams, assess, assessment_issues, reading_status, range_operation_confirmed, stability_mode, stable_indicator_status
+from backend.domain import grams, unload_tolerance, assess, assessment_issues, reading_status, range_operation_confirmed, stability_mode
 from backend.vision import analyze, frame_at, ocr, crop, preview_reading,read_display,detect,detector_session
 from backend.range_video import supported as supports_range_video
 from backend.stability_review import review_stability
@@ -106,11 +106,12 @@ def record(con, ident, user):
         fail('仅可访问本人上传的校验记录',403)
     return r
 
-def editable(r,u,con):
+def editable(r,u,con,*,notes_only=False):
     roles(u,'operator')
-    if canonical_code(r['operator'])!=u['code']: fail('只能修改本人上传的记录',403)
+    if canonical_code(r['operator'],con)!=u['code']: fail('只能修改本人上传的记录',403)
     if r['status']=='reviewed':fail('记录已复核确认，不能修改',409)
     if identity_conflict(r,con):fail(REJECTION_MESSAGE,409)
+    if r['status']=='pending' and not notes_only: fail('已提交复核，仅可修改备注',409)
     if r['status'] not in ('confirming','returned','failed','pending','identity_pending'): fail('当前记录正在处理中，暂不可修改',409)
     if r.get('stability_review',{}).get('status')=='running':fail('正在复查稳定取点，请等待完成后修改',409)
 
@@ -507,10 +508,6 @@ def detail(ident:str,u=Depends(current)):
         r['assessment_issues']=[] if r['analysis_pending'] else assessment_issues(r)
         r['reading_statuses']=[reading_status(r,i,j) for i,rule in enumerate(r['balance']['rules']) for j in range(1,rule.get('repeats',3)+1)]
         r['range_confirmed'] = range_operation_confirmed(r)
-        r['can_review_range'] = (u['role']=='reviewer' and r['status']=='pending'
-                                 and r['balance'].get('dual') and not r['range_confirmed']
-                                 and not r['identity_review_required'] and not conflict
-                                 and canonical_code(r['operator'],con)!=u['code'])
         r['can_retry_video_analysis'] = bool(can_retry_video_analysis(r))
         r['operator_current_code']=canonical_code(r['operator'],con)
     return r
@@ -613,7 +610,7 @@ def ocr_preview(ident:str,body:PreviewInput,u=Depends(current)):
     if body.timestamp>=r['duration']:fail('时间超出视频范围')
     if body.roi is None and not yolo_available():fail('自动定位不可用，请手动框选',503)
     return preview_reading(DATA/'videos'/r['video'],body.timestamp,body.roi,stability_mode(r['balance']),
-                           sartorius=supports_range_video(r['balance']))
+                           sartorius=supports_range_video(r['balance']),maximum=r['balance'].get('maximum'))
 
 @app.post('/api/records/{ident}/analyze')
 def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(current)):
@@ -625,7 +622,7 @@ def start_analysis(ident:str,body:AnalyzeInput,tasks:BackgroundTasks,u=Depends(c
         if body.retry:
             if not can_retry_video_analysis(r) or body.refresh_balance or body.roi!=r.get('roi'):
                 fail('只能用原显示区域重新识别尚未确认的称量',409)
-        elif r['readings'] and r.get('analyzed_at'):
+        elif r['readings']:
             fail('已有分析结果，请新建记录以保留原始识别值',409)
         updated_balance=current_balance_for_analysis(con,r) if body.refresh_balance or not configured(r['balance']) else r['balance']
         require_configured(updated_balance,fail)
@@ -655,25 +652,9 @@ def frame(ident:str,t:float=0,u=Depends(current)):
     ok,buf=cv2.imencode('.jpg',image)
     return Response(buf.tobytes(),media_type='image/jpeg')
 
-class EvidenceInput(BaseModel):
+class IdentityInput(BaseModel):
     timestamp:float=Field(ge=0)
     reason:str=Field(min_length=3,max_length=500)
-
-@app.post('/api/records/{ident}/evidence')
-def evidence(ident:str,body:EvidenceInput,u=Depends(current)):
-    with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
-        if body.timestamp>=r['duration']: fail('时间超出视频范围')
-        image=frame_at(DATA/'videos'/r['video'],body.timestamp)
-        cid=secrets.token_hex(6)
-        cv2.imencode('.jpg',image)[1].tofile(str(DATA/'evidence'/f'{ident}-{cid}.jpg'))
-        roi=r.get('roi') or (detect(image) if r.get('analyzed_at') and yolo_available() else None)
-        lines=ocr(crop(image,roi) if roi else image)
-        c=dict(id=cid,timestamp=body.timestamp,source='人工定位原视频证据',reason=body.reason,lines=lines,roi=roi)
-        r['candidates'].append(c); save(con,r); audit(con,u,'定位视频证据',ident,c)
-    return c
-
-class IdentityInput(EvidenceInput):
     person:str
     balance:str
 
@@ -727,7 +708,106 @@ class ReadingInput(BaseModel):
     evidence_confirmed:bool
     range_confirmed:bool|None=None
     reason:str=Field(min_length=3,max_length=500)
-    instrument_stability_confirmed:bool=False
+
+def read_evidence_frame(record, timestamp, roi):
+    frame = frame_at(DATA/'videos'/record['video'], timestamp)
+    box = roi or record.get('roi') or (detect(frame) if record.get('analyzed_at') and yolo_available() else None)
+    patch = crop(frame, box) if box else frame
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    readable = gray.size and gray.mean() > 25 and gray.std() > 8
+    balance = record['balance']
+    result = read_display(patch, stability_mode(balance), sartorius=supports_range_video(balance),
+                          maximum=balance.get('maximum'))
+    return dict(result, readable=bool(readable))
+
+
+def verify_neighbour_unloads(record, timestamp, neighbours, roi):
+    previous = max((x['timestamp'] for x in neighbours if x['timestamp'] < timestamp), default=None)
+    following = min((x['timestamp'] for x in neighbours if x['timestamp'] > timestamp), default=None)
+    for left, right in ((previous, timestamp), (timestamp, following)):
+        if left is None or right is None:
+            continue
+        tolerance = unload_tolerance(record['balance'])
+        unitless_steps = set()
+        samples = range(1, max(1, int((right-left-2)*2)))
+        # The unloaded interval usually lies between the two stable plateaus.
+        for step in sorted(samples, key=lambda n: abs(n - (right-left-2))):
+            observed = read_evidence_frame(record, left + step*.5, roi)
+            if not observed.get('readable', True):
+                continue
+            if observed.get('zero_without_unit'):
+                if step-1 in unitless_steps or step+1 in unitless_steps:
+                    break
+                unitless_steps.add(step)
+            parsed = observed.get('parsed')
+            if parsed and observed.get('confidence', 0) >= .8 and abs(grams(*parsed)) <= tolerance:
+                break
+        else:
+            fail('相邻称量之间未找到清晰的卸载回零证据，不能把同一次称量拆为多次')
+
+
+class RoiReadingInput(BaseModel):
+    roi: list[float] = Field(min_length=4, max_length=4)
+    timestamp: float = Field(ge=0, allow_inf_nan=False)
+    rule_index: int = Field(ge=0, le=2)
+    value: str
+    unit: Literal['g', 'mg']
+    review_token: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+@app.post('/api/records/{ident}/roi-reading')
+def insert_roi_reading(ident: str, body: RoiReadingInput, u=Depends(current)):
+    validate_roi(body.roi)
+    with connect() as con:
+        r = record(con, ident, u)
+        editable(r, u, con)
+    if record_review_token(r) != body.review_token:
+        fail('记录已更新，请刷新后重新试读', 409)
+    require_configured(r['balance'], fail)
+    if body.timestamp >= r['duration']:
+        fail('时间超出视频范围')
+    val = grams(body.value, body.unit)
+    if abs(val) <= unload_tolerance(r['balance']):
+        fail('空载示值不能作为称量结果')
+    rows = r['readings']
+    if any(abs(x['timestamp'] - body.timestamp) < 2 for x in rows):
+        fail('所选时间已存在称量记录或离已有记录不足2秒', 409)
+    group = [x for x in rows if x['rule_index'] == body.rule_index]
+    rule = r['balance']['rules'][body.rule_index]
+    if len(group) >= rule.get('repeats', 3):
+        fail('该砝码组已满，请核对已有记录', 409)
+    observed = read_evidence_frame(r, body.timestamp, body.roi)
+    parsed = observed.get('parsed')
+    verify_neighbour_unloads(r, body.timestamp, rows, body.roi)
+    candidate = dict(id=secrets.token_hex(8), timestamp=body.timestamp,
+                     value=parsed[0] if parsed else None, unit=parsed[1] if parsed else None,
+                     roi=body.roi, source='手动框选识别', confidence=observed.get('confidence', 0))
+    proof = dict(status='manual_frame', confirmed_by=u['code'], timestamp=body.timestamp)
+    row = dict(rule_index=body.rule_index, candidate_id=candidate['id'], original=candidate.copy(),
+               value=body.value, unit=body.unit, timestamp=body.timestamp, stability_evidence=proof,
+               confirmed=True, evidence_confirmed=True, confirmation_source='manual_roi',
+               range_confirmed=not r['balance']['dual'])
+    shifts = []
+    for repeat, item in enumerate(sorted([*group, row], key=lambda x: x['timestamp']), 1):
+        if item is not row and item['repeat'] != repeat:
+            shifts.append(dict(candidate_id=item['candidate_id'], before=item['repeat'], after=repeat))
+            item.pop('speech_reviewed', None)
+        item['repeat'] = repeat
+    rows.append(row)
+    rows.sort(key=lambda x: (x['rule_index'], x['repeat']))
+    r['candidates'].append(candidate)
+    auto_accept_readings(r)
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        latest = record(con, ident, u)
+        editable(latest, u, con)
+        if record_review_token(latest) != body.review_token:
+            fail('记录已更新，请刷新后重新试读', 409)
+        save(con, r)
+        audit(con, u, '手动框选加入称量', ident, dict(candidate=candidate, value=row['value'], unit=row['unit'], rule_index=body.rule_index,
+                                                repeat=row['repeat'], reordered=shifts))
+    return dict(repeat=row['repeat'], nominal=rule['nominal'], timestamp=row['timestamp'])
+
 
 @app.put('/api/records/{ident}/reading')
 def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
@@ -742,43 +822,14 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
             fail('双量程切换由视频识别确认')
         if body.repeat>r['balance']['rules'][body.rule_index].get('repeats',3):fail('称量次数超过本记录规则要求')
         c=next((c for c in r['candidates'] if c['id']==body.candidate_id),None)
-        if not c: fail('必须先定位原视频证据，不能直接补造读数')
-        mode=stability_mode(r['balance'])
-        stable_status=stable_indicator_status(mode)
+        if not c: fail('请选择已有候选，或通过框选识别与补录添加读数')
         stability=c.get('stability_evidence',{})
         if stability.get('status')!='verified' or not c.get('value') or grams(c['value'],c['unit'])!=val:
-            if not body.instrument_stability_confirmed:fail('请确认该天平的稳定条件已满足，且示值连续稳定至少2秒')
-            for offset in (-2,-1.5,-1,-.5,0):
-                t=c['timestamp']+offset
-                if t<0:fail('证据时间不足2秒，请选择稳定后的画面')
-                f=frame_at(DATA/'videos'/r['video'],t)
-                roi=r.get('roi') or (detect(f) if r.get('analyzed_at') and yolo_available() else None)
-                result=read_display(crop(f,roi) if roi else f,mode,sartorius=supports_range_video(r['balance']))
-                if mode=='circle_absent' and result['indicator']['status']=='present':fail('证据窗口内仍存在不稳定圆圈，请等待圆圈消失后连续稳定2秒，再定位证据')
-                patch=crop(f,roi) if roi else f
-                gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
-                if float(gray.mean())<=25 or float(gray.std())<=8:fail('证据窗口内画面偏暗或对比度不足，请选择清晰显示画面')
-                parsed=result.get('parsed')
-                if (result['indicator']['status']!=stable_status or not parsed
-                    or result.get('confidence',0)<.8 or grams(*parsed)!=val):
-                    fail('视频证据未能验证该示值连续稳定2秒，请调整显示选框并重新定位；无法确认的称量应保留为过程无效')
-            # A second timestamp on the same plateau is not a second weighing.
-            neighbours=[x for x in r['readings'] if (x['rule_index'],x['repeat'])!=(body.rule_index,body.repeat)]
-            previous=max((x['timestamp'] for x in neighbours if x['timestamp']<c['timestamp']),default=None)
-            following=min((x['timestamp'] for x in neighbours if x['timestamp']>c['timestamp']),default=None)
-            for left,right in ((previous,c['timestamp']),(c['timestamp'],following)):
-                if left is None or right is None:continue
-                unloaded=False
-                for step in range(1,max(1,int((right-left-2)*2))):
-                    f=frame_at(DATA/'videos'/r['video'],left+step*.5)
-                    box=r.get('roi') or detect(f)
-                    if box is None:continue
-                    observed=read_display(crop(f,box),mode,sartorius=supports_range_video(r['balance']))
-                    parsed=observed.get('parsed')
-                    if parsed and observed.get('confidence',0)>=.8 and grams(*parsed)==0:
-                        unloaded=True;break
-                if not unloaded:fail('相邻称量之间未找到清晰的卸载回零证据，不能把同一次称量拆为多次')
-            stability={'mode':mode,'status':'verified','indicator':stable_status,'window_start':c['timestamp']-2,'window_end':c['timestamp'],'window_seconds':2,'confirmed_by':u['code'],'reason':body.reason}
+            observed = read_evidence_frame(r, c['timestamp'], c.get('roi'))
+            if not observed['readable']:fail('画面偏暗或对比度不足，请选择清晰显示画面')
+            stability = dict(status='manual_frame', confirmed_by=u['code'], timestamp=c['timestamp'])
+            neighbours = [x for x in r['readings'] if (x['rule_index'], x['repeat']) != (body.rule_index, body.repeat)]
+            verify_neighbour_unloads(r, c['timestamp'], neighbours, c.get('roi'))
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
@@ -793,7 +844,7 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
 def start_stability_review(ident:str,tasks:BackgroundTasks,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE');r=record(con,ident,u);editable(r,u,con)
-        if not r['readings'] or not (r.get('roi') or yolo_available()):fail('需要已有显示区域和称量候选才能复查稳定取点')
+        if not any(row.get('stability_evidence',{}).get('status') != 'manual_frame' for row in r['readings']) or not (r.get('roi') or yolo_available()):fail('需要已有显示区域和称量候选才能复查稳定取点')
         r['stability_review']={'status':'running','progress':0,'message':'正在按天平规则复查连续稳定窗口'}
         save(con,r);audit(con,u,'开始复查稳定取点',ident)
     tasks.add_task(review_stability,ident)
@@ -811,22 +862,34 @@ def verify_automatic_readings(ident:str,u=Depends(current)):
         save(con,r);audit(con,u,'自动核验已有稳定示值',ident,result)
     return r
 
-class Notes(BaseModel):
+class Remark(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     notes:str=Field(max_length=2000)
+
+class Notes(Remark):
     clean:bool
     level:bool
     internal:Literal['是','否','NA','未确认']
     range_confirmed:bool|None=None
 
 @app.put('/api/records/{ident}/notes')
-def notes(ident:str,body:Notes,u=Depends(current)):
+def notes(ident:str,body:Notes | Remark,u=Depends(current)):
     with connect() as con:
-        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con)
-        if r['balance']['dual'] and body.range_confirmed is not None:
-            fail('双量程切换由视频识别确认')
-        r.update(notes=body.notes or '无',checks={'clean':body.clean,'level':body.level,'internal':body.internal})
-        r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
-        save(con,r); audit(con,u,'确认仪器状态与备注',ident,body.model_dump())
+        con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u); editable(r,u,con,notes_only=True)
+        action = '修改备注'
+        if isinstance(body, Notes):
+            checks = {'clean':body.clean,'level':body.level,'internal':body.internal}
+            if r['status']=='pending':
+                if checks != r['checks'] or body.range_confirmed is not None:
+                    fail('已提交复核，仅可修改备注',409)
+            else:
+                if r['balance']['dual'] and body.range_confirmed is not None:
+                    fail('请提供量程切换按键的视频帧')
+                r['checks'] = checks
+                r['checks_confirmation']={'by':u['code'],'name':u['name'],'at':now()}
+                action = '确认仪器状态与备注'
+        r['notes'] = body.notes or '无'
+        save(con,r); audit(con,u,action,ident,body.model_dump() if action!='修改备注' else {'notes':r['notes']})
     return r
 
 @app.post('/api/records/{ident}/submit')
@@ -839,41 +902,43 @@ def submit(ident:str,u=Depends(current)):
         if not r.get('date_confirmed',bool(r['captured_at'])) or not r['captured_at']: fail('请在汇总中核对拍摄日期')
         if identity_conflict(r,con): fail(REJECTION_MESSAGE,409)
         if r.get('identity_pending') or not identity_eligible(r,con): fail('请先完成开头人员和天平编号核对')
+        if not range_operation_confirmed(r): fail('请先提供按下量程切换键的视频帧',409)
         auto_accept_readings(r)
         r['status']='pending'; save(con,r); audit(con,u,'提交复核',ident,{'conclusion':r['conclusion']})
     return r
 
-class RangeReview(BaseModel):
+class RangeFrame(BaseModel):
     timestamp:float=Field(ge=0,allow_inf_nan=False)
-    reason:str=Field(min_length=3,max_length=500)
-    review_token:str=Field(pattern=r'^[0-9a-f]{64}$')
 
-@app.post('/api/records/{ident}/range-review')
-def review_range(ident:str,body:RangeReview,u=Depends(current)):
-    roles(u,'reviewer')
-    reason=body.reason.strip()
-    if len(reason)<3: fail('请填写从视频中看到的切换依据')
+@app.put('/api/records/{ident}/range-frame')
+def save_range_frame(ident:str,body:RangeFrame,u=Depends(current)):
     with connect() as con:
         con.execute('BEGIN IMMEDIATE'); r=record(con,ident,u)
-        if r['status']!='pending' or not r['balance'].get('dual'):
-            fail('仅待复核的双量程记录可以补核',409)
-        if canonical_code(r['operator'],con)==u['code']: fail('不能复核本人记录',403)
-        if any(r.get(key,{}).get('status')=='running' for key in ('speech','identity_ocr','stability_review')):
-            fail('记录正在处理，请等待完成后刷新复核',409)
-        if not secrets.compare_digest(body.review_token,record_review_token(r)):
-            fail('记录内容已更新，请刷新后重新核对',409)
-        if r.get('identity_pending') or not identity_eligible(r,con):
-            fail('请先通过身份核验',409)
-        if range_operation_confirmed(r): fail('量程切换已确认',409)
+        editable(r,u,con)
+        if not r['balance'].get('dual') or r.get('range_evidence',{}).get('status')=='verified':
+            fail('该记录无需补充量程切换帧',409)
         if body.timestamp>=r['duration']: fail('证据时间超出视频范围')
-        frame_at(DATA/'videos'/r['video'],body.timestamp)
-        confirmation={'timestamp':body.timestamp,'reason':reason,'reviewer':u['code'],
-                      'name':u['name'],'at':now()}
-        r['range_confirmation']=confirmation
+        image = frame_at(DATA/'videos'/r['video'],body.timestamp)
+        ok, buffer = cv2.imencode('.jpg',image)
+        if not ok: fail('无法保存该帧，请重新选择画面')
+        jpeg = buffer.tobytes()
+        evidence = {'timestamp':body.timestamp,'by':u['code'],'name':u['name'],'at':now(),
+                    'sha256':hashlib.sha256(jpeg).hexdigest()}
+        con.execute('INSERT OR REPLACE INTO range_frames VALUES(?,?)',(ident,jpeg))
+        previous = r.get('range_frame')
+        r['range_frame'] = evidence
         if 'automatic_verification' in r:
             r['automatic_verification']['range_review_required']=False
-        save(con,r); audit(con,u,'补核双量程切换',ident,confirmation)
-    return {'ok':True}
+        save(con,r); audit(con,u,'保存量程切换帧',ident,{'before':previous,'after':evidence})
+    return evidence
+
+@app.get('/api/records/{ident}/range-frame')
+def range_frame(ident:str,u=Depends(current)):
+    with connect() as con:
+        record(con,ident,u)
+        row = con.execute('SELECT jpeg FROM range_frames WHERE record_id=?',(ident,)).fetchone()
+    if row is None: fail('尚未保存量程切换帧',404)
+    return Response(row['jpeg'],media_type='image/jpeg')
 
 class Review(BaseModel):
     action:Literal['return','confirm']
@@ -895,6 +960,7 @@ def review(ident:str,body:Review,u=Depends(current)):
         if body.action=='return': r['status']='returned'
         else:
             if r.get('identity_pending') or not identity_eligible(r,con): fail('身份核验未通过，不能确认复核',409)
+            if not range_operation_confirmed(r): fail('请退回检验人员补充量程切换按键帧',409)
             calculated=assess(r)
             if body.conclusion!=calculated: fail('最终结论须与证据完整性及逐次判定一致：'+calculated)
             if not u['signature']: fail('请由管理员绑定复核签名后再确认')

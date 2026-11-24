@@ -12,6 +12,8 @@ def extract_calls(segments):
     previous_end = None
     for segment in segments:
         text=normalize(segment['text']).strip()
+        # ASR sometimes transcribes 克 as 课 immediately before an explicit repeat.
+        text = re.sub(r'(?<=\d)\s*课(?=[，,、。\s]*第\s*\d+\s*次)', '克', text)
         repeat=re.search(r'第\s*(\d+)\s*次',text)
         found=re.search(r'(?<!\d)'+MASS,text,re.I)
         unit_without_number = re.match(r'^(?:毫克|克|mg|g)(?=\s|[,，。]|第|$)', text, re.I)
@@ -58,7 +60,7 @@ def associate_calls(record):
 
 def align_partial_repeats(record):
     """Place incomplete automatic groups only when video and spoken calls align."""
-    if record.get('status')=='reviewed' or record.get('range_evidence',{}).get('method')!='sartorius_r1':
+    if record.get('status')=='reviewed':
         return
     if record.get('speech',{}).get('status')!='completed':
         return

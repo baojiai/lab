@@ -8,8 +8,10 @@ import queue
 import threading
 import numpy as np
 
-DEFAULT_WORKERS=min(4,max(1,(os.cpu_count() or 2)//4))
-WORKERS=max(1,min(4,int(os.getenv('OCR_WORKERS',str(DEFAULT_WORKERS)))))
+CPU_COUNT = os.cpu_count() or 1
+DEFAULT_WORKERS = min(4, max(1, CPU_COUNT // 4))
+WORKERS = max(1, min(CPU_COUNT, 4, int(os.getenv('OCR_WORKERS', str(DEFAULT_WORKERS)))))
+CPU_THREADS = min(4, max(1, CPU_COUNT // WORKERS))
 
 class ExactCache:
     def __init__(self,size):
@@ -47,7 +49,11 @@ def engine_call(image,**kwargs):
     try:
         if engine is None:
             from rapidocr_onnxruntime import RapidOCR
-            engine=RapidOCR(intra_op_num_threads=2,inter_op_num_threads=2)
+            engine = RapidOCR(
+                intra_op_num_threads=CPU_THREADS, inter_op_num_threads=1,
+                det_use_cuda=False, cls_use_cuda=False, rec_use_cuda=False,
+                det_use_dml=False, cls_use_dml=False, rec_use_dml=False,
+            )
         return engine(image,**kwargs)
     finally:_engines.put(engine)
 

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, reactive } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref, reactive, watch } from 'vue';
 import { state, refreshBusiness, toast } from '../services/state.js';
 import { api } from '../services/api.js';
 import { navigate } from '../services/navigation.js';
@@ -24,6 +24,7 @@ let alive = true,
 const balance = computed(() =>
   state.balances.find((b) => b.code === form.balance.trim().toUpperCase())
 );
+watch(balance, () => { form.confirmed = false; });
 async function load() {
   loading.value = true;
   loadError.value = '';
@@ -52,6 +53,7 @@ function register() {
 }
 async function choose(f) {
   if (!f) return;
+  form.confirmed = false;
   file.value = f;
   const version = ++selection,
     previous = form.balance;
@@ -204,12 +206,16 @@ onBeforeUnmount(() => {
             />
           </div>
         </div>
+        <p v-if="balance && hasPlan(balance)">
+          设备唯一号 {{ balance.unique }} · 砝码 {{ balance.rules.map(r => r.nominal + ' g × ' + (r.repeats || 3)).join('、') }}
+          · {{ balance.stability_indicator === 'unit_visible' ? '显示单位后判稳' : '忙碌圆圈消失后判稳' }}
+        </p>
         <label class="check-line"
           ><input
             v-model="form.confirmed"
             type="checkbox"
             required
-          />已核对视频、天平与当前登录人员</label
+          />已核对视频中的设备、砝码方案与当前登录人员</label
         >
         <div v-if="error" class="login-error" role="alert">{{ error }}</div>
         <p v-if="status" id="device-preview-status" role="status">{{ status }}</p>

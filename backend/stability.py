@@ -14,13 +14,13 @@ def number_line(lines):
     if not choices or (len(choices)>1 and choices[1][0]>.5*choices[0][0]):return None
     return choices[0][1]
 
-def circle_indicator(image,lines):
+def circle_indicator(image,lines,*,header_bottom=0):
     line=number_line(lines)
     if line is None:return {'status':'unknown','message':'未定位到主示值，无法判断稳定圆圈'}
     box=np.array(line['box']);h=float(np.ptp(box[:,1]));left=float(box[:,0].min());top=float(box[:,1].min())
     ih,iw=image.shape[:2]
     x1=max(0,int(left-h*1.15));x2=min(iw,int(left+h*.18))
-    y1=max(0,int(top-h*.12));y2=min(ih,int(top+h*.65))
+    y1=max(header_bottom,int(top-h*.12));y2=min(ih,int(top+h*.65))
     # 必须留出足够空间观察圆圈，不能将“选框没包含符号”当作符号消失。
     if h<12 or left<h*.4 or x2-x1<h*.35 or y2-y1<h*.4:
         return {'status':'unknown','message':'选框未完整包含数字左上方稳定符号区域，请向左、向上扩大选框'}

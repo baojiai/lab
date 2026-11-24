@@ -6,12 +6,12 @@ import re
 import threading
 import cv2
 import numpy as np
-from backend.domain import StableCollector, parse_reading, stability_mode, stable_indicator_status
+from backend.domain import grams, unload_tolerance, StableCollector, parse_reading, stability_mode, stable_indicator_status
 from backend.store import ROOT, DATA, connect, get_record, save, audit
 from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS
 from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION,DISPLAY_REVISION
 from backend.acceptance import auto_accept_readings
-from backend.range_video import RangeObserver, recover_decimal, recover_final_one, reread_unit, supported as supports_range_video
+from backend.range_video import RangeObserver, recover_display_decimal, recover_decimal, recover_final_one, reread_unit, supported as supports_range_video
 
 _lock = threading.Lock()
 _detector = None
@@ -45,13 +45,20 @@ def ocr(image, *, auto_rotate=True):
     disk_cache.put(disk_key,lines)
     return lines
 
-def read_display(image, mode='circle_absent', *, sartorius=False):
-    key=image_key(image,(mode,sartorius))
+def read_display(image, mode='circle_absent', *, sartorius=False, maximum=None):
+    key=image_key(image,(mode,sartorius,maximum))
     cached=_display_cache.get(key)
     if cached is not None:return cached
     from backend.stability import number_line,circle_indicator
     # 正向拍摄的天平屏幕无需纠正文字方向，七段数字容易被误旋转 180°。
     lines=ocr(image,auto_rotate=False)
+    # Printed Max/Min and graduation markings can be inside the detector box.
+    # Exclude their row from both the unit search and the busy-symbol search.
+    header = [line for line in lines if re.match(r'^(max|min)\b', line['text'].strip(), re.I)]
+    header_bottom = 0
+    if len(header) >= 2:
+        header_bottom = int(max(y for line in header for _, y in line['box'])) + 1
+        lines = [line for line in lines if np.mean(np.array(line['box'])[:, 1]) > header_bottom]
     overlap=.45 if mode=='unit_visible' else .15
     parsed,confidence=reading_from_lines(lines,max_overlap=overlap,prefer_display=sartorius)
     unit_recovered=False
@@ -107,6 +114,25 @@ def read_display(image, mode='circle_absent', *, sartorius=False):
                     unit=votes[0][0];score=min(x[1] for x in votes)
                     lines.append({'box':[[x1,y1],[x2,y1],[x2,y2],[x1,y2]],'text':unit,'confidence':score,'source':'独立单位图像复读'})
                     parsed=(main['text'].strip(),unit);confidence=min(main['confidence'],score);unit_recovered=True
+    if (not sartorius and parsed and parsed[1] == 'g'
+            and re.fullmatch(r'[+-]?\d{1,3}\.\d{3}', parsed[0])):
+        main = number_line(lines)
+        if main and main['text'].strip() == parsed[0]:
+            right = max(x for x, _ in main['box'])
+            unit_edges = [min(x for x, _ in line['box']) for line in lines
+                          if line['text'].strip().lower() == 'g' and min(x for x, _ in line['box']) > right]
+            if unit_edges:
+                value = recover_final_one(image[:, :int(min(unit_edges))], main)
+                if value:
+                    parsed = (value, 'g')
+                    lines = [dict(line, text=value, source='末位数字笔画复核') if line is main else line for line in lines]
+    if parsed and parsed[1] == 'g' and re.fullmatch(r'[+-]?\d{5,7}', parsed[0]):
+        main = number_line(lines)
+        if main and main['text'].strip() == parsed[0]:
+            value = recover_display_decimal(image, main)
+            if value:
+                parsed = (value, 'g')
+                lines = [dict(line, text=value, source='画面小数点') if line is main else line for line in lines]
     if sartorius and not valid_sartorius_reading(parsed):
         main=number_line(lines)
         value=None
@@ -117,12 +143,14 @@ def read_display(image, mode='circle_absent', *, sartorius=False):
             lines=[dict(line,text=value,source='数字局部画面复读') if line is main else line for line in lines]
         else:
             parsed,confidence=None,0
+    if parsed and maximum and abs(grams(*parsed)) > max(grams(v.strip(), 'g') for v in maximum.split('/')):
+        parsed, confidence = None, 0
     if mode=='unit_visible':
         visible=parsed is not None and confidence>=.8
         indicator={'status':'present' if visible else 'unknown',
                    'message':'已读到显示单位，仍需连续稳定2秒' if visible else '未确认数字及其显示单位，暂不能判定稳定'}
     else:
-        indicator=circle_indicator(image,lines)
+        indicator=circle_indicator(image,lines,header_bottom=header_bottom)
     result={'lines':lines,'parsed':parsed,'confidence':confidence,'indicator':indicator,'unit_recovered':unit_recovered}
     if mode=='unit_visible' and not parsed:
         result['zero_without_unit']=is_unitless_zero(lines)
@@ -142,7 +170,7 @@ def sampled_frames(cap,duration):
         t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
         yield n,t,frame if ok else None
 
-def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sartorius=False):
+def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sartorius=False,maximum=None):
     from time import perf_counter
     n,t,frame=item
     if frame is None:return {'n':n,'timestamp':t,'missing':True}
@@ -155,7 +183,7 @@ def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sart
     if selected:
         patch=crop(frame,selected);gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
         readable=float(gray.mean())>25 and float(gray.std())>8
-        display=read_display(patch,mode,sartorius=sartorius) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
+        display=read_display(patch,mode,sartorius=sartorius,maximum=maximum) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
     unloaded_hint=False
     if unload_roi and (not selected or (same_screen(selected,unload_roi) and not display['parsed'] and not display.get('zero_without_unit'))):
         # 短零值容易漏检。参考框只确认空载，不能提供正式示值或稳定证据。
@@ -294,7 +322,7 @@ def unload_reference_roi(cap,duration):
     roi[0]=min(box[0] for box in group)
     return roi
 
-def preview_reading(path,timestamp,roi,mode='circle_absent',*,sartorius=False):
+def preview_reading(path,timestamp,roi,mode='circle_absent',*,sartorius=False,maximum=None):
     import base64
     frame=frame_at(path,timestamp)
     roi=roi if roi is not None else detect(frame)
@@ -303,7 +331,7 @@ def preview_reading(path,timestamp,roi,mode='circle_absent',*,sartorius=False):
     patch=crop(frame,roi)
     gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
     readable=float(gray.mean())>25 and float(gray.std())>8
-    result=read_display(patch,mode,sartorius=sartorius)
+    result=read_display(patch,mode,sartorius=sartorius,maximum=maximum)
     lines=result['lines'];parsed=result['parsed'];confidence=result['confidence'];indicator=result['indicator']
     warnings=[]
     if not readable:warnings.append('画面偏暗或对比度不足，请选择清晰的显示画面')
@@ -360,9 +388,7 @@ def analyze(ident):
             raise ValueError('视频无法解码或超过两小时限制')
         progress(ident,duration=duration,stage='正在读取开头的人员编号与天平编号',progress=2)
         from decimal import Decimal
-        divisions=[Decimal(x) for x in re.findall(r'\d+(?:\.\d+)?|\.\d+',r['balance']['division'])]
-        smallest=min(Decimal(x['nominal']) for x in r['balance']['rules'])
-        zero_tolerance=min(max(divisions)*Decimal('.002'),smallest*Decimal('.001')) if divisions else Decimal('0')
+        zero_tolerance=unload_tolerance(r['balance'])
         from backend.identity import card_candidates,summarize,apply_identity_result
         card_observations=[];candidates=[];collector=StableCollector(zero_tolerance=zero_tolerance)
         last_unitless_zero=-2
@@ -372,7 +398,7 @@ def analyze(ident):
             from time import perf_counter
             unload_roi=unload_reference_roi(cap,duration) if mode=='unit_visible' and not r.get('roi') else None
             card_duration=0 if r.get('identity_ocr',{}).get('status')=='completed' else duration
-            inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi,sartorius=sartorius)
+            inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi,sartorius=sartorius,maximum=r['balance'].get('maximum'))
             for observation in ordered_map(inspect,sampled_frames(cap,duration)):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
@@ -453,15 +479,24 @@ def finish_analysis(ident,bundle,known,device_codes):
             cleanup_rejected_upload(ident)
             return False
         # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
-        from backend.domain import grams
         readings=[]; counts=[0,0,0]
+        outside_plan = []
         for c in candidates:
             val=grams(c['value'],c['unit'])
             distances=[abs(val-grams(rule['nominal'],'g'))/grams(rule['nominal'],'g') for rule in r['balance']['rules']]
             i=distances.index(min(distances))
-            if min(distances)>.1 or counts[i]>=r['balance']['rules'][i].get('repeats',3): continue
+            if min(distances) > .1:
+                outside_plan.append(f"{c['value']} {c['unit']}")
+                continue
+            if counts[i] >= r['balance']['rules'][i].get('repeats',3):
+                continue
             counts[i]+=1
             readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
+        r['unmatched_mass_count'] = len(outside_plan)
+        if outside_plan:
+            masses = '、'.join(str(rule['nominal']) for rule in r['balance']['rules'])
+            warnings.insert(0, f"有{len(outside_plan)}个稳定候选未匹配到方案的 {masses} g 砝码，"
+                            f"例如 {outside_plan[0]}。请核对设备唯一号和关联方案后再分析。")
         r['readings']=readings
         from backend.speech_calls import associate_calls
         associate_calls(r)

@@ -25,6 +25,7 @@ def settle_identity(con,r,reviewed_by=None):
     if not r.get('identity_pending'):
         return False
     if identity_conflict(r,con):
+        con.execute('DELETE FROM range_frames WHERE record_id=?',(r['id'],))
         con.execute('DELETE FROM records WHERE id=?',(r['id'],))
         con.execute('DELETE FROM audit WHERE target=?',(r['id'],))
         evidence={'detected_operator':r.get('detected_operator')}

@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router';
 import { mountRecordDetail } from '../services/record-detail.js';
 import { api, download } from '../services/api.js';
 import { state, toast } from '../services/state.js';
-import { navigate } from '../services/navigation.js';
+import { navigate, takeDetailEntry } from '../services/navigation.js';
 import { on, esc, date, panel, head, field, formModal, btn } from '../services/forms.js';
 const root = ref(),
   route = useRoute(),
@@ -12,6 +12,7 @@ const root = ref(),
 let controller;
 onMounted(async () => {
   controller = mountRecordDetail(root.value, route.params.id, {
+    showEntryNotice: takeDetailEntry(route.params.id),
     user: state.user,
     api,
     download,

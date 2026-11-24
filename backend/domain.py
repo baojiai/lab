@@ -23,12 +23,23 @@ def parse_reading(text):
     match = re.fullmatch(r'\s*([+-]?\d+(?:\.\d+)?)\s*(mg|g)\s*', text.lower())
     return (match[1], match[2]) if match else None
 
+def unload_tolerance(balance):
+    divisions = [Decimal(x) for x in re.findall(r'\d+(?:\.\d+)?|\.\d+', balance['division'])]
+    smallest = min(Decimal(rule['nominal']) for rule in balance['rules'])
+    return min(max(divisions) * Decimal('.002'), smallest * Decimal('.001')) if divisions else Decimal('0')
+
+
 def expected_slots(balance):
     return {(i,j) for i,rule in enumerate(balance['rules']) for j in range(1,rule.get('repeats',3)+1)}
 
 def range_operation_confirmed(record):
     if not record['balance'].get('dual'):
         return True
+    if record.get('range_frame') or record.get('range_evidence', {}).get('status') == 'verified':
+        return True
+    if record.get('status') != 'reviewed':
+        return False
+    # 已锁定的历史记录沿用复核时的确认依据。
     if record.get('range_confirmation'):
         return True
     if 'range_evidence' in record:
@@ -57,7 +68,7 @@ def assess(record):
     for row in rows:
         rule = record['balance']['rules'][row['rule_index']]
         if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):return '过程无效'
-        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') !='verified':
+        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') not in ('verified','manual_frame'):
             return '过程无效'
         if not row.get('confirmed') or not row.get('evidence_confirmed'):
             return '过程无效'
@@ -80,8 +91,7 @@ def assessment_issues(record):
         issues.append('该天平尚未关联校验方案，请先在基础资料中配置')
         return issues
     if not range_operation_confirmed(record):
-        issues.append('当前天平尚无视频量程识别方案' if record.get('range_evidence', {}).get('status') == 'unsupported'
-                      else '视频未确认双量程切换')
+        issues.append('检验人员需提供按下量程切换键的视频帧')
     rows=record.get('readings',[])
     for i in range(3):
         for j in range(1,record['balance']['rules'][i].get('repeats',3)+1):
@@ -90,7 +100,7 @@ def assessment_issues(record):
             if len(matches)!=1:issues.append(label+'缺失或重复');continue
             x=matches[0]
             if x.get('speech_evidence',{}).get('status')=='conflict' and not x.get('speech_reviewed'):issues.append(label+'与语音报次或砝码质量不一致，请回听并按原视频核对')
-            if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') !='verified':issues.append(label+'缺少有效稳定窗口')
+            if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and x.get('stability_evidence',{}).get('status') not in ('verified','manual_frame'):issues.append(label+'缺少有效稳定窗口')
             if not x.get('confirmed') or not x.get('evidence_confirmed'):issues.append(label+'待核验（缺少自动采纳条件或需处理冲突）')
             value=grams(x['value'],x['unit']);rule=record['balance']['rules'][i]
             if value==0:issues.append(label+'为空载零值')
@@ -112,7 +122,7 @@ def reading_status(record,rule_index,repeat):
     elif value>Decimal(rule['upper']):reasons.append(f"超出上限 {rule['upper']} g")
     if not row.get('confirmed'):reasons.append('尚未确认，请核对原视频')
     if not row.get('evidence_confirmed'):reasons.append('称量证据尚未确认')
-    if record.get('stability_policy') and row.get('stability_evidence',{}).get('status')!='verified':reasons.append('稳定窗口尚未通过验证')
+    if record.get('stability_policy') and row.get('stability_evidence',{}).get('status') not in ('verified','manual_frame'):reasons.append('稳定窗口尚未通过验证')
     if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):reasons.append('语音报次或砝码质量不一致，需回听核对')
     label=('已确认 · 读数超限' if row.get('confirmed') else '读数超限 · 待确认') if out_of_range else ('待处理' if reasons else '已确认 · 范围内')
     return dict(rule_index=rule_index,repeat=repeat,state='attention' if reasons else 'confirmed',label=label,reasons=reasons)
