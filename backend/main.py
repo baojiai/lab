@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -32,6 +33,12 @@ from backend.catalog import ensure_summary_template, install_catalog, template_b
 
 @asynccontextmanager
 async def lifespan(app):
+    runtime_temp = DATA / 'tmp'
+    runtime_temp.mkdir(exist_ok=True)
+    for name in ('TMPDIR', 'TEMP', 'TMP'):
+        os.environ[name] = str(runtime_temp)
+    # Multipart uploads can spill to disk before the endpoint is invoked.
+    tempfile.tempdir = str(runtime_temp)
     init()
     with connect() as con:
         rejected=con.execute('SELECT target FROM audit WHERE action=? AND NOT EXISTS (SELECT 1 FROM records WHERE id=audit.target)',(REJECTED_UPLOAD,)).fetchall()
