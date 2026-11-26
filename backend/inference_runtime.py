@@ -3,6 +3,7 @@ from collections import OrderedDict,deque
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
+import logging
 import os
 import queue
 import threading
@@ -10,8 +11,19 @@ import numpy as np
 
 CPU_COUNT = os.cpu_count() or 1
 DEFAULT_WORKERS = min(4, max(1, CPU_COUNT // 4))
-WORKERS = max(1, min(CPU_COUNT, 4, int(os.getenv('OCR_WORKERS', str(DEFAULT_WORKERS)))))
-CPU_THREADS = min(4, max(1, CPU_COUNT // WORKERS))
+
+
+def thread_setting(name, default, limit):
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        logging.getLogger(__name__).warning('%s 需要整数，使用默认值 %d', name, default)
+        value = default
+    return max(1, min(limit, value))
+
+
+WORKERS = thread_setting('OCR_WORKERS', DEFAULT_WORKERS, min(4, CPU_COUNT))
+CPU_THREADS = thread_setting('OCR_INTRA_THREADS', 2, CPU_COUNT // WORKERS)
 
 class ExactCache:
     def __init__(self,size):
@@ -57,15 +69,15 @@ def engine_call(image,**kwargs):
         return engine(image,**kwargs)
     finally:_engines.put(engine)
 
-def ordered_map(function,items,workers=WORKERS):
-    """只预取2×workers帧，输出严格按输入顺序；不将整段视频装入内存。"""
+def ordered_map(function,items,workers=WORKERS,*,prefetch=None):
+    """按输入顺序输出，默认最多预取 2×workers 个任务。"""
     if workers==1:
         for item in items:yield function(item)
         return
     iterator=iter(items)
     with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='balance-ocr') as executor:
         pending=deque()
-        for _ in range(workers*2):
+        for _ in range(prefetch if prefetch is not None else workers*2):
             try:pending.append(executor.submit(function,next(iterator)))
             except StopIteration:break
         while pending:

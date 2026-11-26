@@ -120,7 +120,8 @@ def apply_identity_result(r,result,people,devices):
     r['identity_warnings']=warnings
 
 def scan_record_cards(ident):
-    from backend.vision import ocr
+    from backend.vision import ocr, frame_reference
+    from backend import fixed_camera
     from backend.inference_runtime import ordered_map
     try:
         with connect() as con:
@@ -147,9 +148,17 @@ def scan_record_cards(ident):
                     t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
                     yield n,t,frame if ok else None
             def inspect(item):
-                n,t,frame=item
-                return n,t,(ocr(frame) if frame is not None else None),(frame.shape[1] if frame is not None else 0)
-            for n,t,lines,width in ordered_map(inspect,frames()):
+                n,t,frame=item[:3]
+                if frame is None:return n,t,None,0
+                lines=fixed_camera.card_lines(frame,item[3],ocr) if len(item)>3 else ocr(frame)
+                return n,t,lines,frame.shape[1]
+            if fixed_camera.enabled():
+                def locate(frame,timestamp):
+                    return frame_reference(frame, locate_display=False, scan_cards=True)
+                observations=fixed_camera.inspect_pairs(frames(),locate,inspect)
+            else:
+                observations=ordered_map(inspect,frames())
+            for n,t,lines,width in observations:
                 if lines is None:continue
                 samples+=1
                 candidates.extend(card_candidates(lines,t,width,people,devices))

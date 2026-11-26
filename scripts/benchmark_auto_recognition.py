@@ -8,11 +8,12 @@ os.environ['BALANCE_DATA']=tempfile.mkdtemp(prefix='auto-benchmark-',dir=root/'t
 os.environ['BALANCE_INITIAL_PASSWORD']='BenchmarkPassword123!'
 import cv2
 from backend import vision
-from backend.store import init,connect,save,get_record,password_hash
+from backend.store import init,connect,save,get_record
 from backend.recognition_cache import RecognitionCache
 
 def main():
     path=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else root/'295ed49aaa4dc37eadf402db4d0b7434.mp4'
+    if len(sys.argv)==1 and not path.is_file():path=root/'video'/path.name
     reference=root/'tmp/recognition-serial.json.gz'
     if not path.exists():raise SystemExit('请提供示例MP4')
     init()
@@ -20,15 +21,14 @@ def main():
         balance=json.loads(con.execute('SELECT body FROM balances WHERE code="TP001"').fetchone()['body'])
         balance.update(code='F001',unique='DZTP170911C')
         con.execute('INSERT INTO balances VALUES(?,?)',('F001',json.dumps(balance)))
-        con.execute('INSERT INTO users VALUES(?,?,?,?,?,?)',('JY001','测试检验人员','operator',1,password_hash('BenchmarkPassword123!'),None))
     cap=cv2.VideoCapture(str(path));duration=cap.get(cv2.CAP_PROP_FRAME_COUNT)/cap.get(cv2.CAP_PROP_FPS);cap.release()
     digest=hashlib.file_digest(path.open('rb'),'sha256').hexdigest()
     record=dict(id='cold',video=str(path),filename=path.name,sha256=digest,duration=duration,operator='JY001',operator_name='测试检验人员',balance=balance,roi=[.1,.65,.9,.8],status='analyzing',readings=[],candidates=[],cards=[],identity_status='unknown',balance_verified=False,checks={'clean':True,'level':True,'internal':'是'},captured_at='2026-09-10T15:45',date_confirmed=True,notes='测试',review=None)
     record.update(size=path.stat().st_size,imported_at='2026-11-04T12:00:00+08:00')
     with connect() as con:save(con,record)
     seen={};inspect=vision.inspect_sample
-    def traced(item,roi,duration):
-        result=inspect(item,roi,duration)
+    def traced(item,*args,**kwargs):
+        result=inspect(item,*args,**kwargs)
         seen[item[0]]={'display':result.get('display'),'pixels':hashlib.sha256(memoryview(item[2])).hexdigest() if item[2] is not None else None}
         return result
     vision.inspect_sample=traced
@@ -58,6 +58,8 @@ def main():
     assert cached['readings']==cold['readings'] and cached['identity_status']==cold['identity_status']
     assert cached['conclusion']==cold['conclusion']
     report={'video':path.name,'duration':duration,'frames_compared':len(seen),'different_frames':differences,'cold_seconds':cold_seconds,'persistent_repeat_seconds':repeat_seconds,'auto_accepted':cached['automatic_verification']['accepted'],'conclusion':cached['conclusion'],'first_pass_stage_seconds':cold['ocr_diagnostics'].get('stage_seconds'),'readings':[{'value':x['value'],'unit':x['unit'],'timestamp':x['timestamp']} for x in cached['readings']]}
+    performance = cold['ocr_diagnostics']['performance']
+    report['cpu_configuration'] = {key: performance[key] for key in ('workers','intra_threads','fixed_camera')}
     (root/'tmp/auto-recognition-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(report,ensure_ascii=False,indent=2),flush=True)
 

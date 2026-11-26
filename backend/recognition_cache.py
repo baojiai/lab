@@ -51,6 +51,9 @@ def video_key(record):
     from backend.range_video import supported
     mode=stability_mode(record['balance'])
     revision=DISPLAY_REVISION+'-main-digits-v3-'+mode
+    from backend import fixed_camera
+    if fixed_camera.enabled():
+        revision += '-fixed-camera-v1'
     payload=[revision,cv2.__version__,record['sha256'],record['roi'],record['balance']['division'],record['balance'].get('maximum'),
              str(min(Decimal(x['nominal']) for x in record['balance']['rules'])),
              bool(record['balance'].get('dual')),bool(supported(record['balance']))]

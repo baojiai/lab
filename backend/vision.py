@@ -6,9 +6,10 @@ import re
 import threading
 import cv2
 import numpy as np
+from backend import fixed_camera
 from backend.domain import grams, unload_tolerance, StableCollector, parse_reading, stability_mode, stable_indicator_status
 from backend.store import ROOT, DATA, connect, get_record, save, audit
-from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS
+from backend.inference_runtime import ExactCache,image_key,engine_call,ordered_map,WORKERS,CPU_THREADS
 from backend.recognition_cache import cache as disk_cache,cache_key,video_key,REVISION,DISPLAY_REVISION
 from backend.acceptance import auto_accept_readings
 from backend.range_video import RangeObserver, recover_display_decimal, recover_decimal, recover_final_one, reread_unit, supported as supports_range_video
@@ -170,27 +171,83 @@ def sampled_frames(cap,duration):
         t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
         yield n,t,frame if ok else None
 
+def frame_reference(frame, *, locate_display, scan_cards):
+    from time import perf_counter
+    reference = fixed_camera.FrameReference(frame)
+    if locate_display:
+        started = perf_counter()
+        reference.display_roi = detect(frame)
+        reference.detection_seconds = perf_counter() - started
+    if scan_cards:
+        started = perf_counter()
+        reference.lines = ocr(frame)
+        height, width = frame.shape[:2]
+        reference.region = fixed_camera.card_region(reference.lines, width, height)
+        reference.card_seconds = perf_counter() - started
+    return reference
+
+
+def inspect_video(cap, duration, roi, card_duration, inspect):
+    frames = sampled_frames(cap, duration)
+    if not fixed_camera.enabled() or (roi and not card_duration):
+        yield from ordered_map(inspect, frames)
+        return
+    # 独立的身份扫描和综合分析均在前半段结束时停止编号 OCR。
+    def locate(frame, timestamp):
+        return frame_reference(frame, locate_display=not roi, scan_cards=timestamp < card_duration/2)
+    yield from fixed_camera.inspect_pairs(frames, locate, inspect)
+
+
+def sample_roi(frame, manual_roi, reference):
+    if manual_roi:
+        return manual_roi, False
+    if reference is not None:
+        box = reference.display_roi
+        if frame is reference.frame:
+            return box, False
+        if (box and fixed_camera.stable_patch(crop(reference.frame, box), crop(frame, box))
+                and fixed_camera.stable_patch(reference.frame, frame)):
+            return box, True
+    return detect(frame), False
+
+
 def inspect_sample(item,roi,duration,mode='circle_absent',unload_roi=None,*,sartorius=False,maximum=None):
     from time import perf_counter
-    n,t,frame=item
+    n,t,frame=item[:3]
     if frame is None:return {'n':n,'timestamp':t,'missing':True}
+    reference=item[3] if len(item)>3 else None
     started=perf_counter()
-    card_lines=ocr(frame) if t<duration/2 else []
+    card_lines = []
+    if t < duration/2:
+        card_lines = fixed_camera.card_lines(frame, reference, ocr) if reference else ocr(frame)
     card_seconds=perf_counter()-started
+    is_anchor = reference is not None and frame is reference.frame
+    if is_anchor:
+        card_seconds += reference.card_seconds
     started=perf_counter()
-    selected=roi or detect(frame)
-    display=None;readable=False
-    if selected:
-        patch=crop(frame,selected);gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
-        readable=float(gray.mean())>25 and float(gray.std())>8
-        display=read_display(patch,mode,sartorius=sartorius,maximum=maximum) if readable else {'lines':[],'parsed':None,'confidence':0,'indicator':{'status':'unknown'}}
+    selected, reused = sample_roi(frame, roi, reference)
+    def read_selected(box):
+        if not box:
+            return None, False
+        patch = crop(frame, box)
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+        if float(gray.mean()) > 25 and float(gray.std()) > 8:
+            return read_display(patch, mode, sartorius=sartorius, maximum=maximum), True
+        return {'lines':[], 'parsed':None, 'confidence':0, 'indicator':{'status':'unknown'}}, False
+    display,readable=read_selected(selected)
+    if reused and (not display['parsed'] or display['confidence']<.8 or display['indicator']['status']=='unknown'):
+        checked=detect(frame)
+        if checked!=selected:
+            selected=checked
+            display,readable=read_selected(selected)
     unloaded_hint=False
     if unload_roi and (not selected or (same_screen(selected,unload_roi) and not display['parsed'] and not display.get('zero_without_unit'))):
         # 短零值容易漏检。参考框只确认空载，不能提供正式示值或稳定证据。
         lines=ocr(crop(frame,unload_roi),auto_rotate=False)
         value,score=reading_from_lines(lines,max_overlap=.45)
         unloaded_hint=bool(value and score>=.9 and float(value[0])==0) or (not value and is_unitless_zero(lines))
-    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'unloaded_hint':unloaded_hint,'timing':{'cards':card_seconds,'display':perf_counter()-started}}
+    display_seconds = perf_counter()-started + (reference.detection_seconds if is_anchor else 0)
+    return {'n':n,'timestamp':t,'missing':False,'card_lines':card_lines,'width':frame.shape[1],'roi':selected,'display':display,'readable':readable,'unloaded_hint':unloaded_hint,'timing':{'cards':card_seconds,'display':display_seconds}}
 
 def reading_from_lines(lines, *, max_overlap=.15, prefer_display=False):
     """单位可能是独立OCR框：只合并同行、右侧且相邻的数值与单位。"""
@@ -399,7 +456,7 @@ def analyze(ident):
             unload_roi=unload_reference_roi(cap,duration) if mode=='unit_visible' and not r.get('roi') else None
             card_duration=0 if r.get('identity_ocr',{}).get('status')=='completed' else duration
             inspect=lambda item:inspect_sample(item,r.get('roi'),card_duration,mode,unload_roi,sartorius=sartorius,maximum=r['balance'].get('maximum'))
-            for observation in ordered_map(inspect,sampled_frames(cap,duration)):
+            for observation in inspect_video(cap,duration,r.get('roi'),card_duration,inspect):
                 n=observation['n'];t=observation['timestamp']
                 if observation['missing']:
                     collector.feed(t,None)
@@ -440,7 +497,7 @@ def analyze(ident):
                         candidates.append(found)
                 if n%10==0:
                     progress(ident,progress=min(97,round(100*t/duration)),stage='正在识别稳定示值' if roi else '当前画面未定位到示值区域，继续分析')
-            diagnostics['performance']={'workers':WORKERS,'elapsed_seconds':round(perf_counter()-started,3),'ocr_cache':_ocr_cache.info(),'display_cache':_display_cache.info()}
+            diagnostics['performance']={'workers':WORKERS,'intra_threads':CPU_THREADS,'fixed_camera':fixed_camera.enabled(),'elapsed_seconds':round(perf_counter()-started,3),'ocr_cache':_ocr_cache.info(),'display_cache':_display_cache.info()}
         finally:
             cap.release()
         bundle={'candidates':candidates,'diagnostics':diagnostics,'card_observations':card_observations}
