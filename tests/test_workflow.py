@@ -344,16 +344,26 @@ def test_real_mp4_upload_and_seek(monkeypatch):
         login(c,'JY001')
         from backend import main, speech, vision
         from backend.reports import measurement_time
+        stages=[]
+        def recognize_audio(*args):
+            stages.append('speech')
+            return [{'start':1,'end':2,'text':'2026年9月10日'}]
+        def scan_cards(ident, *, early):
+            assert early
+            stages.append('cards')
         def finish_vision(ident):
+            stages.append('weighing')
             vision.progress(ident,status='confirming',progress=100,stage='识别完成')
         monkeypatch.setattr(main,'yolo_available',lambda:True)
         monkeypatch.setattr(main,'speech_available',lambda:True)
         monkeypatch.setattr(main,'analyze',finish_vision)
-        monkeypatch.setattr(speech,'transcribe_file',lambda *args:[{'start':1,'end':2,'text':'2026年9月10日'}])
+        monkeypatch.setattr(main,'scan_record_cards',scan_cards)
+        monkeypatch.setattr(speech,'transcribe_file',recognize_audio)
         auto=c.post('/api/records',data={'balance':'TP001'},files={'file':('auto.mp4',content,'video/mp4')}).json()
         assert auto['status']=='analyzing' and auto['speech']['status']=='running'
         summary=c.get(f"/api/records/{auto['id']}").json()
         assert summary['status']=='confirming' and summary['speech']['status']=='completed'
+        assert stages==['speech','cards','weighing']
         assert summary['captured_at']=='2026-09-10' and summary['date_evidence']['source']=='speech_auto'
         assert measurement_time(summary,{'timestamp':2.5})=='视频 2.5 秒'
 

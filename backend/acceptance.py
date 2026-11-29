@@ -34,6 +34,13 @@ def auto_accept_readings(record):
         try:
             start,end=float(proof['window_start']),float(proof['window_end'])
             timestamp=float(c['timestamp']);confidence=float(c['confidence'])
+            guided = proof.get('method')=='guided_frame'
+            if guided:
+                from backend.guided_weighing import MIN_CONFIDENCE
+                valid_window = (0<=start==end==timestamp<=record['duration'] and confidence>=MIN_CONFIDENCE
+                                and c.get('guided_slot')==[row['rule_index'],row['repeat']])
+            else:
+                valid_window = 0<=start<end<=record['duration'] and end-start>=2-1e-6
             speech = row.get('speech_evidence', {})
             partial_match = False
             if all_candidates_assigned and len(rows) < len(expected) and speech.get('status') == 'matched' and speech.get('mass_g') is not None:
@@ -42,9 +49,9 @@ def auto_accept_readings(record):
             valid=((unambiguous or partial_match) and (speech.get('status')!='conflict' or row.get('speech_reviewed')) and slots[(row['rule_index'],row['repeat'])]==1 and ids[row['candidate_id']]==1
                    and record.get('stability_policy')==mode+'_v1'
                    and proof.get('mode')==mode and proof.get('status')=='verified'
-                   and proof.get('indicator')==stable_indicator_status(mode) and end-start>=2-1e-6
+                   and proof.get('indicator')==stable_indicator_status(mode) and valid_window
                    and all(isfinite(x) for x in (start,end,timestamp,confidence))
-                   and 0<=start<end<=record['duration'] and abs(end-timestamp)<1e-6
+                   and abs(end-timestamp)<1e-6
                    and confidence>=.8 and grams(c['value'],c['unit'])!=0
                    and grams(row['value'],row['unit'])==grams(c['value'],c['unit'])
                    and row['unit']==c['unit'] and abs(row['timestamp']-timestamp)<1e-6

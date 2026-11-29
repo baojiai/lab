@@ -90,7 +90,7 @@ def apply_identity_result(r,result,people,devices):
     r['identity_ocr']=result
     options=result['candidates']
     expected=canonical_code(r['operator'])
-    stable=lambda kind:[c for c in options if c['kind']==kind and c['confirmed_by_frames']]
+    stable=lambda kind:[c for c in options if c['kind']==kind and (c['confirmed_by_frames'] or c.get('single_frame_verified'))]
     persons,balances=stable('person'),stable('balance')
     person=persons[0]['code'] if len(persons)==1 else None
     balance=balances[0]['code'] if len(balances)==1 else None
@@ -119,7 +119,7 @@ def apply_identity_result(r,result,people,devices):
         warnings.append('本次卡片OCR与之前人工填写的编号不同，人工核对历史已保留，请依据原画面重新核实')
     r['identity_warnings']=warnings
 
-def scan_record_cards(ident):
+def scan_record_cards(ident, *, early=False):
     from backend.vision import ocr, frame_reference
     from backend import fixed_camera
     from backend.inference_runtime import ordered_map
@@ -132,6 +132,7 @@ def scan_record_cards(ident):
                 r['identity_ocr']={'status':'running','progress':0,'message':'正在核验视频编号'}
                 save(con,r)
             people={x['code'] for x in con.execute('SELECT code FROM users WHERE role="operator" AND active=1')}
+            expected=canonical_code(r['operator'],con)
             import json
             devices={}
             for row in con.execute('SELECT body FROM balances'):
@@ -140,9 +141,8 @@ def scan_record_cards(ident):
                     devices[b['code']]=b['code'];devices[b['unique']]=b['code']
         until=r['duration']/2
         cap=cv2.VideoCapture(str(DATA/'videos'/r['video']))
-        candidates=[];samples=0
+        candidates=[];samples=0;scan_end=until;single_frame_codes=set()
         try:
-            # 每秒2帧覆盖整个前半段，不因找到第一个编号而提前结束。
             def frames():
                 for n in range(max(1,int(until*2))):
                     t=n*.5;cap.set(cv2.CAP_PROP_POS_MSEC,t*1000);ok,frame=cap.read()
@@ -162,13 +162,28 @@ def scan_record_cards(ident):
                 if lines is None:continue
                 samples+=1
                 candidates.extend(card_candidates(lines,t,width,people,devices))
+                if early:
+                    persons={c['code'] for c in candidates if c['kind']=='person'}
+                    balances={c['code'] for c in candidates if c['kind']=='balance'}
+                    if (persons=={expected} and len(balances)==1
+                            and devices.get(next(iter(balances)))==r['balance']['code']):
+                        hits={(c['kind'],c['code']) for c in candidates if c['confidence']>=.9}
+                        verified={('person',expected),('balance',next(iter(balances)))}
+                        if verified<=hits:
+                            single_frame_codes=verified
+                            scan_end=t
+                            break
                 if n%10==0:
                     with connect() as con:
                         con.execute('BEGIN IMMEDIATE');current=get_record(con,ident)
                         current['identity_ocr'].update(progress=min(99,round(t/max(until,.1)*100)),message='正在扫描视频前半段编号卡片')
                         save(con,current)
         finally:cap.release()
-        result={'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':until,'sampled_frames':samples,'candidates':summarize(candidates),'completed_at':now()}
+        options=summarize(candidates)
+        for candidate in options:
+            if (candidate['kind'],candidate['code']) in single_frame_codes:
+                candidate['single_frame_verified']=True
+        result={'status':'completed','progress':100,'message':'编号卡片识别完成','scan_start':0,'scan_end':scan_end,'sampled_frames':samples,'candidates':options,'completed_at':now()}
         with connect() as con:
             con.execute('BEGIN IMMEDIATE');r=get_record(con,ident)
             if r is None:return

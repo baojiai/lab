@@ -72,6 +72,7 @@ def align_partial_repeats(record):
         if not 0<len(rows)<total:
             continue
         if any(row.get('confirmed') or row.get('speech_reviewed')
+               or row.get('stability_evidence',{}).get('method')=='guided_frame'
                or not row.get('candidate_id','').startswith('auto-') for row in rows):
             continue
         spoken=[row.get('speech_evidence',{}) for row in rows]

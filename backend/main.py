@@ -552,10 +552,8 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
     jobs=[]
     if auto_analyze:
         r['identity_ocr']={'status':'running','progress':0,'message':'核对视频中的人员与天平编号','started_at':now()}
-        jobs.append(scan_record_cards)
         if yolo_available():
             r.update(status='analyzing',stage='等待自动识别编号与称量',analyzed_at=now())
-            jobs.append(analyze)
         else:
             r['stage']='自动定位不可用，请在汇总中框选显示区补做称量识别'
             r['ocr_warnings']=[r['stage']]
@@ -564,6 +562,9 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
             jobs.append(transcribe_record)
         else:
             r['speech']={'status':'failed','progress':0,'message':'语音模型不可用，可在汇总中补录日期'}
+        tasks_order = [*jobs, scan_record_cards]
+        if r['status']=='analyzing':tasks_order.append(analyze)
+        jobs=tasks_order
     try:
         with connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -574,7 +575,11 @@ async def upload(tasks:BackgroundTasks,balance:str=Form(...),captured_at:str=For
     except Exception:
         path.unlink(missing_ok=True)
         raise
-    for job in jobs:tasks.add_task(job,ident)
+    for job in jobs:
+        if job is scan_record_cards:
+            tasks.add_task(job,ident,early=True)
+        else:
+            tasks.add_task(job,ident)
     return r
 
 class AnalyzeInput(BaseModel):

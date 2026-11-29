@@ -426,6 +426,15 @@ def analyze(ident):
         range_observer=RangeObserver() if sartorius else None
         stable_status=stable_indicator_status(mode)
         known={x['code'] for x in users}
+        if r.get('speech',{}).get('status')=='completed' and r.get('identity_ocr',{}).get('status')=='completed':
+            from backend.guided_weighing import weighing_windows, guided_candidates
+            windows=weighing_windows(r)
+            if windows:
+                bundle=guided_candidates(r,DATA/'videos'/r['video'],windows,inspect_sample,progress)
+                if r['balance'].get('dual'):
+                    bundle['range_evidence']={'status':'unsupported'}
+                finish_analysis(ident,bundle,known,device_codes)
+                return
         result_key=video_key(r)
         bundle=disk_cache.get(result_key) if result_key else None
         if bundle is not None:
@@ -523,7 +532,7 @@ def finish_analysis(ident,bundle,known,device_codes):
         warnings=[]
         if not diagnostics['sampled']:warnings.append('未定位到示值区域，请框选完整显示区和单位后重新分析')
         elif diagnostics['parsed_frames']==0:warnings.append('没有读到包含单位的完整示值，可能是选框裁掉数字或g/mg单位，请先单帧试读')
-        elif not candidates:warnings.append('读到了部分示值，但未找到连续稳定2秒的称量，请检查反光、单位和空载回零过程')
+        elif not candidates:warnings.append('读到了部分示值，但未找到符合稳定条件的称量，请检查反光、单位和空载回零过程')
         elif len(candidates)<sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'仅找到{len(candidates)}个稳定候选，缺少的称量需结合原视频核对')
         elif len(candidates)>sum(rule.get('repeats',3) for rule in r['balance']['rules']):warnings.append(f'找到{len(candidates)}个稳定候选，多于规则要求，需核对称量分配后处理')
         r.update(status='confirming',progress=100,stage='分析完成' if candidates else '未提取到稳定称量，请检查选框与单位',stability_policy=stability_mode(r['balance'])+'_v1',ocr_diagnostics=diagnostics,ocr_warnings=warnings,cards=cards,candidates=candidates)
@@ -536,7 +545,7 @@ def finish_analysis(ident,bundle,known,device_codes):
             cleanup_rejected_upload(ident)
             return False
         # 仅将可匹配到标称值附近的候选排列，超限仍保留；多余值必须人工分配。
-        readings=[]; counts=[0,0,0]
+        readings=[]; counts=[0]*len(r['balance']['rules'])
         outside_plan = []
         for c in candidates:
             val=grams(c['value'],c['unit'])
@@ -548,7 +557,8 @@ def finish_analysis(ident,bundle,known,device_codes):
             if counts[i] >= r['balance']['rules'][i].get('repeats',3):
                 continue
             counts[i]+=1
-            readings.append(dict(rule_index=i,repeat=counts[i],candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
+            repeat=c['guided_slot'][1] if 'guided_slot' in c else counts[i]
+            readings.append(dict(rule_index=i,repeat=repeat,candidate_id=c['id'],original=c.copy(),value=c['value'],unit=c['unit'],timestamp=c['timestamp'],stability_evidence=c.get('stability_evidence',{}),confirmed=False,evidence_confirmed=False,range_confirmed=not r['balance']['dual']))
         r['unmatched_mass_count'] = len(outside_plan)
         if outside_plan:
             masses = '、'.join(str(rule['nominal']) for rule in r['balance']['rules'])
