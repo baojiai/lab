@@ -476,8 +476,8 @@ def records(balance:str='',operator:str='',start:str='',end:str='',status:str=''
             f'{RECORD_ANALYSIS_SQL} AS analysis_pending,'
             '(SELECT sequence FROM record_numbers WHERE record_id=records.id) AS number FROM records'
             + where
-            + " ORDER BY replace(calibration_time,' ','T') DESC, julianday(json_extract(body,'$.imported_at')) DESC,"
-              " number DESC, records.id DESC"
+            + " ORDER BY julianday(json_extract(body,'$.imported_at')) DESC,"
+              " replace(calibration_time,' ','T') DESC, number DESC, records.id DESC"
         )
         rows=[]
         for row in con.execute(query+(' LIMIT ? OFFSET ?' if paginated else ''),values+([limit,offset] if paginated else [])):

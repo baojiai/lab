@@ -15,8 +15,8 @@ const parts = (t) => minuteTime(t).split(' '),
         <tr role="row">
           <th scope="col" role="columnheader">记录编号</th>
           <th scope="col" role="columnheader">天平编号</th>
-          <th scope="col" role="columnheader">校验时间</th>
           <th scope="col" role="columnheader">上传时间</th>
+          <th scope="col" role="columnheader">校验时间</th>
           <th scope="col" role="columnheader">检验人员</th>
           <th scope="col" role="columnheader">称量确认</th>
           <th scope="col" role="columnheader">初步结论</th>
@@ -42,18 +42,18 @@ const parts = (t) => minuteTime(t).split(' '),
             </button>
             <strong :class="{ 'record-balance-mobile': selectable }">{{ r.balance.code }}</strong>
           </td>
-          <td role="cell" data-label="校验时间">
-            <span>{{ parts(r.calibration_time)[0] }}</span><small
-              v-if="parts(r.calibration_time)[1]"
-              class="cell-secondary"
-              >{{ parts(r.calibration_time)[1] }}</small
-            >
-          </td>
           <td role="cell" data-label="上传时间">
             <span>{{ parts(r.imported_at)[0] }}</span><small
               v-if="parts(r.imported_at)[1]"
               class="cell-secondary"
               >{{ parts(r.imported_at)[1] }}</small
+            >
+          </td>
+          <td role="cell" data-label="校验时间">
+            <span>{{ parts(r.calibration_time)[0] }}</span><small
+              v-if="parts(r.calibration_time)[1]"
+              class="cell-secondary"
+              >{{ parts(r.calibration_time)[1] }}</small
             >
           </td>
           <td role="cell" data-label="检验人员">

@@ -1286,7 +1286,7 @@ def test_paged_records_keep_operator_scope_and_omit_large_diagnostics():
         assert c.put('/api/backups',json={'enabled':True,'interval_hours':0}).status_code==422
 
 
-def test_record_list_orders_by_calibration_then_upload_before_pagination():
+def test_record_list_orders_by_upload_time_before_pagination():
     with TestClient(app) as client:
         login(client, 'JY001')
         balance = next(b for b in client.get('/api/balances').json() if b['code']=='F001')
@@ -1304,7 +1304,10 @@ def test_record_list_orders_by_calibration_then_upload_before_pagination():
                 record.update(operator_name='日期排序测试', captured_at='2089-01-01' if calibration else '',
                               imported_at=uploaded, speech={'candidates':[{'datetime':calibration}]} if calibration else {})
                 save(con, record)
-        expected = [f'calibration-order-{ident}' for ident, _, _ in fixtures]
+        expected = [f'calibration-order-{ident}' for ident in (
+            'unknown-calibration', 'old-calibration', 'earlier-calibration',
+            'later-upload', 'earlier-upload', 'new-calibration',
+        )]
         params = {'operator':'日期排序测试', 'summary':'true'}
         rows = client.get('/api/records', params=params).raise_for_status().json()
         assert [row['id'] for row in rows] == expected
