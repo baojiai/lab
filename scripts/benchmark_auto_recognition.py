@@ -18,9 +18,9 @@ def main():
     if not path.exists():raise SystemExit('请提供示例MP4')
     init()
     with connect() as con:
-        balance=json.loads(con.execute('SELECT body FROM balances WHERE code="TP001"').fetchone()['body'])
-        balance.update(code='F001',unique='DZTP170911C')
-        con.execute('INSERT INTO balances VALUES(?,?)',('F001',json.dumps(balance)))
+        balance=json.loads(con.execute('SELECT body FROM balances WHERE code="F001"').fetchone()['body'])
+        balance.update(unique='DZTP170911C')
+        con.execute('UPDATE balances SET body=? WHERE code=?',(json.dumps(balance,ensure_ascii=False),'F001'))
     cap=cv2.VideoCapture(str(path));duration=cap.get(cv2.CAP_PROP_FRAME_COUNT)/cap.get(cv2.CAP_PROP_FPS);cap.release()
     digest=hashlib.file_digest(path.open('rb'),'sha256').hexdigest()
     record=dict(id='cold',video=str(path),filename=path.name,sha256=digest,duration=duration,operator='JY001',operator_name='测试检验人员',balance=balance,roi=[.1,.65,.9,.8],status='analyzing',readings=[],candidates=[],cards=[],identity_status='unknown',balance_verified=False,checks={'clean':True,'level':True,'internal':'是'},captured_at='2026-09-10T15:45',date_confirmed=True,notes='测试',review=None)

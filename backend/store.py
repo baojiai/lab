@@ -59,8 +59,10 @@ def init():
             (DATA / '首次登录.txt').write_text('初始账号：admin / JY001 / JY002 / QY001\n初始密码：'+password+'\n请登录后修改密码。此文件仅供部署人员保管。',encoding='utf-8')
         from backend.account_migration import migrate_operator_codes
         migrate_operator_codes(con,audit,DATA)
+        from backend.balance_migration import migrate_preset_balances
+        migrate_preset_balances(con,audit)
         if not con.execute('SELECT 1 FROM balances').fetchone():
-            for code, unique, weights, maximum, division, dual in [('TP001','DZTP2401567',[200,50,10],'220','0.1',False),('TP002','DZTP2401568',[100,20,2],'120 / 41','0.1 / 0.01',True)]:
+            for code, unique, weights, maximum, division, dual in [('F001','DZTP2401567',[200,50,10],'220','0.1',False),('F002','DZTP2401568',[100,20,2],'120 / 41','0.1 / 0.01',True)]:
                 from decimal import Decimal
                 body = dict(code=code,unique=unique,department='检验一室',maximum=maximum,division=division,dual=dual,active=True,weight_group='FM2512920',correction='手动触发',rules=[])
                 for w in weights:

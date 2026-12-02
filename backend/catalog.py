@@ -231,7 +231,7 @@ def install_catalog(app,current,roles,fail):
             candidates=[json.loads(row['body']) for row in con.execute('SELECT body FROM balances ORDER BY code')]
         b=next((b for b in candidates if len(b.get('rules',[]))==3),None)
         if b is None:
-            b=dict(code='TP001',unique='示例天平',department='示例科室',maximum='220',division='0.1',correction='内部校正',active=True,weight_group='FM001',rules=[dict(nominal=str(n),lower=str(n*.9995),upper=str(n*1.0005),repeats=3) for n in (200,50,10)])
+            b=dict(code='F001',unique='示例天平',department='示例科室',maximum='220',division='0.1',correction='内部校正',active=True,weight_group='FM001',rules=[dict(nominal=str(n),lower=str(n*.9995),upper=str(n*1.0005),repeats=3) for n in (200,50,10)])
         template=with_layout(body.model_dump())
         sample=sample_record(b,template)
         path=generate_report(body.kind,[sample],[b],template,report_no='BG-预览')
