@@ -25,6 +25,18 @@ const balance = computed(() =>
   state.balances.find((b) => b.code === form.balance.trim().toUpperCase())
 );
 watch(balance, () => { form.confirmed = false; });
+const balancesOpen = ref(false),
+  combo = ref(null),
+  activeBalances = computed(() =>
+    state.balances.filter((b) => b.active).slice().sort((a, b) => a.code.localeCompare(b.code))
+  );
+function pickBalance(code) {
+  form.balance = code;
+  balancesOpen.value = false;
+}
+function closeBalances(event) {
+  if (combo.value && !combo.value.contains(event.target)) balancesOpen.value = false;
+}
 async function load() {
   loading.value = true;
   loadError.value = '';
@@ -115,9 +127,11 @@ async function submit() {
   }
 }
 onMounted(load);
+onMounted(() => document.addEventListener('pointerdown', closeBalances));
 onBeforeUnmount(() => {
   alive = false;
   selection++;
+  document.removeEventListener('pointerdown', closeBalances);
 });
 </script>
 <template>
@@ -161,15 +175,44 @@ onBeforeUnmount(() => {
           <div class="field">
             <label for="upload-balance">天平编号</label>
             <div class="inline-control">
-              <input
-                id="upload-balance"
-                v-model="form.balance"
-                list="balance-list"
-                pattern="[A-Za-z0-9_-]{2,30}"
-                maxlength="30"
-                required
-                @blur="form.balance = form.balance.trim().toUpperCase()"
-              /><button id="register-balance" type="button" @click="register">录入新天平</button>
+              <div ref="combo" class="combo">
+                <input
+                  id="upload-balance"
+                  v-model="form.balance"
+                  list="balance-list"
+                  pattern="[A-Za-z0-9_-]{2,30}"
+                  maxlength="30"
+                  required
+                  aria-haspopup="listbox"
+                  :aria-expanded="balancesOpen"
+                  @blur="form.balance = form.balance.trim().toUpperCase()"
+                  @keydown.esc="balancesOpen = false"
+                /><button
+                  class="combo-toggle"
+                  type="button"
+                  aria-label="选择天平编号"
+                  :aria-expanded="balancesOpen"
+                  @click="balancesOpen = !balancesOpen"
+                >
+                  <svg viewBox="0 0 12 8" aria-hidden="true">
+                    <path d="M1 1l5 5 5-5" />
+                  </svg>
+                </button>
+                <div v-if="balancesOpen" class="combo-menu" role="listbox">
+                  <button
+                    v-for="b in activeBalances"
+                    :key="b.code"
+                    type="button"
+                    role="option"
+                    :aria-selected="b.code === form.balance.trim().toUpperCase()"
+                    @click="pickBalance(b.code)"
+                  >
+                    <strong>{{ b.code }}</strong><small>{{ b.unique }}</small>
+                  </button>
+                  <p v-if="!activeBalances.length" class="combo-empty">暂无启用天平</p>
+                </div>
+              </div>
+              <button id="register-balance" type="button" @click="register">录入新天平</button>
             </div>
             <datalist id="balance-list">
               <option
