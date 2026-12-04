@@ -712,6 +712,7 @@ class ReadingInput(BaseModel):
     unit:Literal['g','mg']
     evidence_confirmed:bool
     range_confirmed:bool|None=None
+    confirm_unload:bool=False
     reason:str=Field(min_length=3,max_length=500)
 
 def read_evidence_frame(record, timestamp, roi):
@@ -757,6 +758,7 @@ class RoiReadingInput(BaseModel):
     rule_index: int = Field(ge=0, le=2)
     value: str
     unit: Literal['g', 'mg']
+    confirm_unload: bool = False
     review_token: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
@@ -783,11 +785,14 @@ def insert_roi_reading(ident: str, body: RoiReadingInput, u=Depends(current)):
         fail('该砝码组已满，请核对已有记录', 409)
     observed = read_evidence_frame(r, body.timestamp, body.roi)
     parsed = observed.get('parsed')
-    verify_neighbour_unloads(r, body.timestamp, rows, body.roi)
+    if not body.confirm_unload:
+        verify_neighbour_unloads(r, body.timestamp, rows, body.roi)
     candidate = dict(id=secrets.token_hex(8), timestamp=body.timestamp,
                      value=parsed[0] if parsed else None, unit=parsed[1] if parsed else None,
                      roi=body.roi, source='手动框选识别', confidence=observed.get('confidence', 0))
     proof = dict(status='manual_frame', confirmed_by=u['code'], timestamp=body.timestamp)
+    if body.confirm_unload:
+        proof['unload_confirmed'] = True
     row = dict(rule_index=body.rule_index, candidate_id=candidate['id'], original=candidate.copy(),
                value=body.value, unit=body.unit, timestamp=body.timestamp, stability_evidence=proof,
                confirmed=True, evidence_confirmed=True, confirmation_source='manual_roi',
@@ -811,6 +816,9 @@ def insert_roi_reading(ident: str, body: RoiReadingInput, u=Depends(current)):
         save(con, r)
         audit(con, u, '手动框选加入称量', ident, dict(candidate=candidate, value=row['value'], unit=row['unit'], rule_index=body.rule_index,
                                                 repeat=row['repeat'], reordered=shifts))
+        if body.confirm_unload:
+            audit(con, u, '人工确认卸载回零', ident, dict(timestamp=body.timestamp, rule_index=body.rule_index,
+                                                        repeat=row['repeat'], source='手动框选补录'))
     return dict(repeat=row['repeat'], nominal=rule['nominal'], timestamp=row['timestamp'])
 
 
@@ -833,8 +841,11 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
             observed = read_evidence_frame(r, c['timestamp'], c.get('roi'))
             if not observed['readable']:fail('画面偏暗或对比度不足，请选择清晰显示画面')
             stability = dict(status='manual_frame', confirmed_by=u['code'], timestamp=c['timestamp'])
-            neighbours = [x for x in r['readings'] if (x['rule_index'], x['repeat']) != (body.rule_index, body.repeat)]
-            verify_neighbour_unloads(r, c['timestamp'], neighbours, c.get('roi'))
+            if body.confirm_unload:
+                stability['unload_confirmed'] = True
+            else:
+                neighbours = [x for x in r['readings'] if (x['rule_index'], x['repeat']) != (body.rule_index, body.repeat)]
+                verify_neighbour_unloads(r, c['timestamp'], neighbours, c.get('roi'))
         old=next((x for x in r['readings'] if x['rule_index']==body.rule_index and x['repeat']==body.repeat),None)
         if any(x['candidate_id']==c['id'] and x is not old for x in r['readings']): fail('同一次视频证据不能用于多次称量')
         if any(abs(x['timestamp']-c['timestamp'])<2 and x is not old for x in r['readings']): fail('证据时间与另一次称量相距不足2秒，请核实独立的称量过程')
@@ -843,6 +854,9 @@ def reading_save(ident:str,body:ReadingInput,u=Depends(current)):
         if old: r['readings'].remove(old)
         r['readings'].append(updated); save(con,r)
         audit(con,u,'确认或修正示值',ident,{'before':old,'after':updated,'reason':body.reason})
+        if body.confirm_unload:
+            audit(con,u,'人工确认卸载回零',ident,{'timestamp':c['timestamp'],'rule_index':body.rule_index,
+                                                  'repeat':body.repeat,'source':'确认示值'})
     return r
 
 @app.post('/api/records/{ident}/stability-review')

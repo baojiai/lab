@@ -499,7 +499,12 @@ export function mountRecordDetail(root, id, ui) {
         b.rule_index = i;
         b.repeat = j;
         b.evidence_confirmed = fd.has('evidence_confirmed');
-        await api(`/records/${r.id}/reading`, 'PUT', b);
+        try {
+          await api(`/records/${r.id}/reading`, 'PUT', b);
+        } catch (e) {
+          if (!String(e.message).includes('卸载回零') || !confirm('未自动找到清晰的卸载回零画面（可能被手或砝码遮挡）。\n\n请确认你已回看视频：本次称量与相邻称量之间，确实取下砝码并回零。\n\n确认后按人工确认记录，写入审计。')) throw e;
+          await api(`/records/${r.id}/reading`, 'PUT', { ...b, confirm_unload: true });
+        }
         await navigate('detail', r.id);
       }
     );

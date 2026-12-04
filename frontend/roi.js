@@ -57,7 +57,16 @@ export function openRoiDialog(r,ui,useLatestBalance=false){
    const result=await api(`/records/${r.id}/roi-reading`,'POST',{...trial,value:$('#roi-value').value.trim(),unit:$('#roi-unit').value,rule_index:Number($('#roi-rule').value),review_token:r.review_token});
    modal.close();await ui.updateRecord();
    ui.toast(`已加入 ${result.nominal} g 第 ${result.repeat} 次（${result.timestamp} 秒）`);
-  }catch(error){button.disabled=false;$('#roi-placement').textContent=error.message}
+  }catch(error){
+   if(String(error.message).includes('卸载回零')&&confirm('未自动找到清晰的卸载回零画面（可能被手或砝码遮挡）。\n\n请确认你已回看视频：本次称量与相邻称量之间，确实取下砝码并回零。\n\n确认后按人工确认记录，写入审计。')){
+    try{
+     const result=await api(`/records/${r.id}/roi-reading`,'POST',{...trial,value:$('#roi-value').value.trim(),unit:$('#roi-unit').value,rule_index:Number($('#roi-rule').value),review_token:r.review_token,confirm_unload:true});
+     modal.close();await ui.updateRecord();
+     ui.toast(`已加入 ${result.nominal} g 第 ${result.repeat} 次（${result.timestamp} 秒，人工确认回零）`);
+     return;
+    }catch(retryError){button.disabled=false;$('#roi-placement').textContent=retryError.message;return}
+   }
+   button.disabled=false;$('#roi-placement').textContent=error.message}
  });
  on('#roi-time','input',resetPreview);
  const canvas=$('#roi-canvas'),img=$('#roi-img'),wrapper=img.parentElement;

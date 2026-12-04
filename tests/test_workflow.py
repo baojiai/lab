@@ -1781,6 +1781,32 @@ def test_roi_insert_between_existing_readings(monkeypatch):
         assert added['value'] == '50.001' and added['original']['value'] == '0'
 
 
+def test_roi_reading_requires_explicit_unload_confirmation(monkeypatch):
+    import backend.main as main
+    box = [.12, .58, .85, .78]
+    with TestClient(app) as client:
+        login(client, 'JY001')
+        balance = next(b for b in client.get('/api/balances').json() if b['code'] == 'F001')
+        r = make_record(balance, 'roi-unload-confirmation')
+        r['readings'] = r['readings'][:2] + r['readings'][3:]
+        with connect() as con:
+            save(con, r)
+        path = '/api/records/' + r['id']
+        token = client.get(path).json()['review_token']
+        payload = dict(roi=box, timestamp=30, rule_index=0, value='200', unit='g', review_token=token)
+        def observe(record, timestamp, roi):
+            return dict(parsed=('200', 'g'), confidence=.99, indicator={'status': 'absent'}, readable=True)
+        monkeypatch.setattr(main, 'read_evidence_frame', observe)
+        rejected = client.post(path+'/roi-reading', json=payload)
+        assert rejected.status_code == 400 and '卸载回零' in rejected.json()['detail']
+        saved = client.post(path+'/roi-reading', json={**payload, 'confirm_unload': True})
+        assert saved.status_code == 200, saved.text
+        detail = client.get(path).json()
+        row = next(x for x in detail['readings'] if x['timestamp'] == 30)
+        assert row['stability_evidence']['unload_confirmed'] is True
+        assert any(a['action'] == '人工确认卸载回零' for a in detail['audit'])
+
+
 def test_generic_display_requires_both_strokes_to_restore_final_one(monkeypatch):
     import numpy as np
     from backend import vision
