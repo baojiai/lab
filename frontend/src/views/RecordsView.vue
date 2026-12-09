@@ -196,8 +196,8 @@ onBeforeUnmount(() => {
           <label for="fc">校验结论</label
           ><select id="fc" v-model="filter.conclusion">
             <option value="">全部结论</option>
-            <option v-for="c in ['校验有效', '天平异常', '过程无效', '身份不一致']" :key="c">
-              {{ c }}
+            <option v-for="c in ['校验有效', '天平异常', '过程无效', '身份不一致']" :key="c" :value="c">
+              {{ c === '天平异常' ? '不合格' : c }}
             </option>
           </select>
         </div>

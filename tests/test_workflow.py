@@ -1819,3 +1819,34 @@ def test_generic_display_requires_both_strokes_to_restore_final_one(monkeypatch)
     assert vision.read_display(image)['parsed'] == ('100.000', 'g')
     image[42:58,251:257] = 30
     assert vision.read_display(image)['parsed'] == ('100.0001', 'g')
+
+
+@pytest.mark.parametrize('value,unit', [('100.0573','g'),('99940','mg')])
+def test_confirmed_outlier_takes_priority_over_missing_readings_and_checks(value,unit):
+    from backend.domain import assessment_issues
+    b={'rules':[{'nominal':'100','lower':'99.9500','upper':'100.0500'},
+                {'nominal':'20','lower':'19.99','upper':'20.01'},
+                {'nominal':'2','lower':'1.999','upper':'2.001'}],
+       'weight_group':'test','division':'0.1','dual':True}
+    r=make_record(b)
+    r['readings']=r['readings'][:1]
+    r['readings'][0].update(value=value,unit=unit)
+    r['checks']={}
+    assert assess(r)=='天平异常'
+    assert assessment_issues(r)  # 缺项和仪器操作仍然提示。
+    r['readings'][0]['confirmed']=False
+    assert assess(r)=='过程无效'
+    r['readings'][0]['confirmed']=True
+    r['readings'][0]['evidence_confirmed']=False
+    assert assess(r)=='过程无效'
+    r['readings'][0]['evidence_confirmed']=True
+    r['stability_policy']='circle_absent_v1'
+    assert assess(r)=='过程无效'
+    r['readings'][0]['stability_evidence']={'status':'manual_frame'}
+    assert assess(r)=='天平异常'
+    r['readings'][0]['speech_evidence']={'status':'conflict'}
+    assert assess(r)=='过程无效'
+    r['readings'][0]['speech_reviewed']=True
+    assert assess(r)=='天平异常'
+    r['identity_status']='mismatch'
+    assert assess(r)=='身份不一致'

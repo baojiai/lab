@@ -87,6 +87,10 @@ def init():
                 if invalidated:
                     save(con,r)
                     audit(con,None,'旧人工稳定证据需重新验证',r['id'],{'candidates':invalidated})
+            if r['status']!='reviewed':
+                from backend.domain import assess
+                if r.get('conclusion')!=assess(r):
+                    save(con,r)
             if r['status']=='analyzing':
                 r.update(status='failed',stage='服务重启导致分析中断，请重新分析')
                 save(con,r)

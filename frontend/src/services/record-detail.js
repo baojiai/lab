@@ -168,8 +168,8 @@ export function mountRecordDetail(root, id, ui) {
         ? [...warnings, ...issues, ...taskReasons]
         : [...issues, ...warnings, ...taskReasons])];
       showFailure(
-        '校验未通过 · ' + r.conclusion,
-        reasons.length ? reasons : [r.conclusion],
+        '校验未通过 · ' + (statuses[r.conclusion]||r.conclusion),
+        reasons.length ? reasons : [statuses[r.conclusion]||r.conclusion],
         r,
         permissions
       );
@@ -430,7 +430,7 @@ export function mountRecordDetail(root, id, ui) {
       }
       if (
         !confirm(
-          `当前结论：${r.conclusion}。${r.assessment_issues?.length ? '\n当前需关注：\n' + r.assessment_issues.map((x) => '• ' + x).join('\n') : ''}\n提交后仅可修改备注。确认提交复核？`
+          `当前结论：${statuses[r.conclusion]||r.conclusion}。${r.assessment_issues?.length ? '\n当前需关注：\n' + r.assessment_issues.map((x) => '• ' + x).join('\n') : ''}\n提交后仅可修改备注。确认提交复核？`
         )
       )
         return;
@@ -441,7 +441,7 @@ export function mountRecordDetail(root, id, ui) {
       on(`[data-action="${act}"]`, 'click', () =>
         formModal(
           act === 'review' ? '复核确认并锁定' : '退回修改',
-          `<div class="notice ${act === 'review' ? 'warn' : ''}">当前判定：${esc(r.conclusion)}。${act === 'review' ? '确认后记录将锁定，不能修改。' : '退回后由原检验人员修改并重新提交。'}</div>` +
+          `<div class="notice ${act === 'review' ? 'warn' : ''}">当前判定：${esc(statuses[r.conclusion]||r.conclusion)}。${act === 'review' ? '确认后记录将锁定，不能修改。' : '退回后由原检验人员修改并重新提交。'}</div>` +
             field('复核意见', '<textarea name="opinion" minlength="3" required></textarea>'),
           async (fd) => {
             await api(`/records/${r.id}/review`, 'POST', {

@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
             ><select id="export-conclusion" name="conclusion" v-model="form.conclusion">
               <option value="">全部已复核结论</option>
               <option>校验有效</option>
-              <option>天平异常</option>
+              <option value="天平异常">不合格</option>
               <option>过程无效</option>
             </select>
           </div>

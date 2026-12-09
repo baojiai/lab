@@ -55,6 +55,7 @@ export const recordConclusion = (record) => (recordAnalysisPending(record) ? '�
 export const recordNeedsAttention = (record) =>
   !recordAnalysisPending(record) && record.conclusion !== '校验有效';
 export const statuses = {
+  天平异常: '不合格',
   identity_pending: '待核对身份',
   confirming: '待确认',
   analyzing: '分析中',
