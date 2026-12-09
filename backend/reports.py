@@ -87,7 +87,7 @@ def generate_report(kind, rows, balances, template=None,report_no=None):
         data=[[row[i] for i in indexes] for row in data]
         widths=[(60,115,75,65,55)[i] for i in indexes]
         widths=[w*available/sum(widths) for w in widths]
-        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+('不合格' if r['conclusion']=='天平异常' else r['conclusion'])),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer',''))])
+        story.extend([table(data,widths),Spacer(1,12),p('外部校正结果：'+({'天平异常':'不合格','过程无效':'过程不合格'}.get(r['conclusion'],r['conclusion']))),p('备注：'+r['notes']),p('校验人员：'+r['operator_name']),p('复核意见：'+r['review']['opinion']),p('复核确认人：'+r['review']['name']+' / '+r['review']['at']),signature(r),p('复核签名表示已完成审核，不代表本次校验一定合格。'),p('原视频 SHA256：'+r['sha256']),p(template.get('footer',''))])
     if kind == 'range' and template.get('layout'):
         from backend.table_layout import grid_story
         by_day = {}

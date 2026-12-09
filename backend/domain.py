@@ -55,23 +55,6 @@ def assess(record):
     if record.get('identity_status') != 'verified' or not record.get('balance_verified'):
         return '过程无效'
     if len(record['balance'].get('rules',[]))!=3 or not record['balance'].get('weight_group'):return '过程无效'
-    # 一次有效、已确认的超限即可确定不合格；其他缺失项仍由 assessment_issues 提示。
-    slots=expected_slots(record['balance'])
-    rows=record.get('readings',[])
-    for row in rows:
-        slot=(row['rule_index'],row['repeat'])
-        if slot not in slots or sum((x['rule_index'],x['repeat'])==slot for x in rows)!=1:
-            continue
-        if not row.get('confirmed') or not row.get('evidence_confirmed'):
-            continue
-        if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):
-            continue
-        if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') not in ('verified','manual_frame'):
-            continue
-        rule=record['balance']['rules'][row['rule_index']]
-        value=grams(row['value'],row['unit'])
-        if value!=0 and not Decimal(rule['lower'])<=value<=Decimal(rule['upper']):
-            return '天平异常'
     checks=record.get('checks',{})
     if not checks.get('clean') or not checks.get('level') or checks.get('internal') not in ('是','NA'):
         return '过程无效'

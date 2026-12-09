@@ -1822,31 +1822,28 @@ def test_generic_display_requires_both_strokes_to_restore_final_one(monkeypatch)
 
 
 @pytest.mark.parametrize('value,unit', [('100.0573','g'),('99940','mg')])
-def test_confirmed_outlier_takes_priority_over_missing_readings_and_checks(value,unit):
-    from backend.domain import assessment_issues
+def test_process_failure_precedes_confirmed_outlier(value,unit):
     b={'rules':[{'nominal':'100','lower':'99.9500','upper':'100.0500'},
                 {'nominal':'20','lower':'19.99','upper':'20.01'},
                 {'nominal':'2','lower':'1.999','upper':'2.001'}],
-       'weight_group':'test','division':'0.1','dual':True}
+       'weight_group':'test','division':'0.1','dual':False}
     r=make_record(b)
-    r['readings']=r['readings'][:1]
+    assert assess(r)=='校验有效'
     r['readings'][0].update(value=value,unit=unit)
-    r['checks']={}
     assert assess(r)=='天平异常'
-    assert assessment_issues(r)  # 缺项和仪器操作仍然提示。
-    r['readings'][0]['confirmed']=False
-    assert assess(r)=='过程无效'
-    r['readings'][0]['confirmed']=True
-    r['readings'][0]['evidence_confirmed']=False
-    assert assess(r)=='过程无效'
-    r['readings'][0]['evidence_confirmed']=True
-    r['stability_policy']='circle_absent_v1'
-    assert assess(r)=='过程无效'
-    r['readings'][0]['stability_evidence']={'status':'manual_frame'}
-    assert assess(r)=='天平异常'
-    r['readings'][0]['speech_evidence']={'status':'conflict'}
-    assert assess(r)=='过程无效'
-    r['readings'][0]['speech_reviewed']=True
-    assert assess(r)=='天平异常'
+    for mutate in (
+        lambda r:r['checks'].update(clean=False),
+        lambda r:r['checks'].update(level=False),
+        lambda r:r['checks'].update(internal='否'),
+        lambda r:r['readings'].pop(),
+        lambda r:r['readings'][-1].update(confirmed=False),
+        lambda r:r['readings'][-1].update(evidence_confirmed=False),
+        lambda r:r['readings'][-1].update(speech_evidence={'status':'conflict'}),
+        lambda r:r.update(stability_policy='circle_absent_v1'),
+        lambda r:r['balance'].update(dual=True),
+    ):
+        invalid=copy.deepcopy(r)
+        mutate(invalid)
+        assert assess(invalid)=='过程无效'
     r['identity_status']='mismatch'
     assert assess(r)=='身份不一致'
