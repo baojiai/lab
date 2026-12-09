@@ -144,7 +144,7 @@ onBeforeUnmount(() => {
               <option value="">全部已复核结论</option>
               <option>校验有效</option>
               <option value="天平异常">不合格</option>
-              <option value="过程无效">过程不合格</option>
+              <option value="过程无效">过程无效</option>
             </select>
           </div>
           <div class="actions">
