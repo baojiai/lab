@@ -80,7 +80,7 @@ def assess(record):
     # 过程检查通过且已确认超限时，识别缺项不掩盖不合格结果。
     if abnormal:
         return '天平异常'
-    return '校验有效' if actual==expected else '过程无效'
+    return '校验有效' if actual==expected else '天平异常'
 
 def assessment_issues(record):
     """解释证据完整性，不修改读数或结论。"""

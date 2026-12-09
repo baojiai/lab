@@ -157,7 +157,7 @@ def test_pending_analysis_has_no_review_conclusion_or_attention_match():
         with connect() as con:
             save(con, record)
         detail = client.get(path).raise_for_status().json()
-        assert not detail['analysis_pending'] and detail['conclusion']=='过程无效'
+        assert not detail['analysis_pending'] and detail['conclusion']=='天平异常'
         assert record['id'] in {row['id'] for row in client.get('/api/records?attention=true').raise_for_status().json()}
 
 
@@ -172,7 +172,7 @@ def test_workflow_permissions_lock_and_reports():
         assert assess(r)=='校验有效'
         boundary=copy.deepcopy(r); boundary['readings'][0]['value']=balance['rules'][0]['upper']; assert assess(boundary)=='校验有效'
         boundary['readings'][0]['value']=str(float(balance['rules'][0]['upper'])+.00001); assert assess(boundary)=='天平异常'
-        missing=copy.deepcopy(r);missing['readings'].pop();assert assess(missing)=='过程无效'
+        missing=copy.deepcopy(r);missing['readings'].pop();assert assess(missing)=='天平异常'
         mismatch=copy.deepcopy(r);mismatch['identity_status']='mismatch';assert assess(mismatch)=='身份不一致'
         with connect() as con: save(con,r)
         invalid={'rule_index':0,'repeat':1,'candidate_id':'nonexistent','value':'200','unit':'g','evidence_confirmed':True,'reason':'测试无证据修改'}
@@ -1870,7 +1870,17 @@ def test_confirmed_outlier_with_partial_recognition_after_process_passes():
     r['range_frame']={'timestamp':147}
     for row in r['readings']:
         if row['rule_index']==0:row['value']='100'
-    assert assess(r)=='过程无效'  # 无超限时，缺项不能判为合格。
+    assert assess(r)=='天平异常'  # 过程通过后，数值缺失也判为不合格。
     r['readings'][0]['value']='100.0573'
     r['readings'].append(copy.deepcopy(r['readings'][0]))
     assert assess(r)=='过程无效'  # 重复证据仍须核对。
+
+
+def test_missing_all_values_is_nonconforming_only_after_process_confirmation():
+    b={'rules':[{'nominal':str(n),'lower':str(n*.999),'upper':str(n*1.001)} for n in (100,20,2)],
+       'weight_group':'test','division':'0.1','dual':False}
+    r=make_record(b)
+    r['readings']=[]
+    assert assess(r)=='天平异常'
+    r['checks']['clean']=False
+    assert assess(r)=='过程无效'
