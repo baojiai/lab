@@ -174,6 +174,13 @@ def register(body:Registration,request:Request):
         audit(con,{'code':body.code},'新人注册检验账号',body.code,{'name':body.name,'role':'operator'})
     return {'code':body.code,'name':body.name,'role':'operator','message':'注册成功，请使用人员编号和密码登录'}
 
+@app.get('/api/access-info')
+def access_info():
+    return {
+        'mobile_url': os.getenv('BALANCE_MOBILE_URL', ''),
+        'local_url': os.getenv('BALANCE_ACCESS_URL', ''),
+    }
+
 _attempts={}
 @app.post('/api/login')
 def login(body: Login, request: Request, response: Response):

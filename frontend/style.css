@@ -22,3 +22,9 @@
 @media(max-width:700px){.review-overview{padding:18px}.review-overview-head{flex-direction:column}.review-checklist{grid-template-columns:1fr 1fr}.instrument-checks{grid-template-columns:1fr}}
 
 .video-col .mono{overflow-wrap:anywhere}
+
+.login-mobile-access{margin-top:16px;padding:12px 14px;background:#f3f8f6;border:1px solid #dce9e4;border-radius:8px;text-align:left}
+.login-mobile-head{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#526d78;font-size:12px}
+.login-form .login-mobile-copy{width:auto;margin:0;padding:4px 9px;font-size:12px;color:#0a7467;border-color:#cfe3dc;background:#fff;flex-shrink:0}
+.login-mobile-access code{display:block;margin:8px 0 6px;font-family:Consolas,monospace;font-size:13px;color:#123c43;overflow-wrap:anywhere}
+.login-mobile-access small{display:block;color:#7a8993;font-size:11px;line-height:1.6}
