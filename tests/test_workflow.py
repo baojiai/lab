@@ -673,7 +673,7 @@ def test_automatic_acceptance_requires_complete_unambiguous_stable_evidence():
     ):
         r=automatic_record(b);mutate(r)
         assert auto_accept_readings(r)['accepted']==8 and not r['readings'][0]['confirmed']
-        assert assess(r)=='过程无效' and assessment_issues(r)
+        assert assess(r)=='天平异常' and assessment_issues(r)
     r=automatic_record(b);r['candidates'].append(copy.deepcopy(r['candidates'][0]))
     assert auto_accept_readings(r)['accepted']==0
     r=automatic_record(b);r['identity_status']='unknown';auto_accept_readings(r)
@@ -854,7 +854,7 @@ def test_partial_scan_accepts_individual_weighings_corroborated_by_speech():
     record['speech']['weighing_calls'][3]['mass_g'] = None
     assert auto_accept_readings(record)['accepted'] == 3
     assert not record['readings'][3]['confirmed']
-    assert assess(record) == '过程无效'
+    assert assess(record) == '天平异常'
     record['candidates'].append(dict(record['candidates'][0], id='unassigned'))
     assert auto_accept_readings(record)['accepted'] == 0
 
@@ -1223,7 +1223,7 @@ def test_spoken_weighing_calls_correlate_and_block_conflicts():
     assert r['readings'][0]['speech_evidence']['status']=='matched'
     r['readings'][0]['repeat']=3
     associate_calls(r)
-    assert not r['readings'][0]['confirmed'] and assess(r)=='过程无效'
+    assert not r['readings'][0]['confirmed'] and assess(r)=='天平异常'
 
 
 def test_legacy_manual_evidence_migration_preserves_locked_records():
@@ -1239,7 +1239,7 @@ def test_legacy_manual_evidence_migration_preserves_locked_records():
     with connect() as con:
         editable=get_record(con,'legacy-confirming');locked=get_record(con,'legacy-reviewed')
     assert editable['readings'][0]['stability_evidence']['status']=='requires_verification'
-    assert editable['conclusion']=='过程无效'
+    assert editable['conclusion']=='天平异常'
     assert locked['readings'][0]['stability_evidence']['status']=='operator_confirmed'
     assert locked['conclusion']=='校验有效'
 
@@ -1835,10 +1835,6 @@ def test_process_failure_precedes_confirmed_outlier(value,unit):
         lambda r:r['checks'].update(clean=False),
         lambda r:r['checks'].update(level=False),
         lambda r:r['checks'].update(internal='否'),
-        lambda r:r['readings'][-1].update(confirmed=False),
-        lambda r:r['readings'][-1].update(evidence_confirmed=False),
-        lambda r:r['readings'][-1].update(speech_evidence={'status':'conflict'}),
-        lambda r:r.update(stability_policy='circle_absent_v1'),
         lambda r:r['balance'].update(dual=True),
     ):
         invalid=copy.deepcopy(r)
@@ -1873,7 +1869,7 @@ def test_confirmed_outlier_with_partial_recognition_after_process_passes():
     assert assess(r)=='天平异常'  # 过程通过后，数值缺失也判为不合格。
     r['readings'][0]['value']='100.0573'
     r['readings'].append(copy.deepcopy(r['readings'][0]))
-    assert assess(r)=='过程无效'  # 重复证据仍须核对。
+    assert assess(r)=='天平异常'  # 数值证据重复也属于不合格，仍须核对。
 
 
 def test_missing_all_values_is_nonconforming_only_after_process_confirmation():
@@ -1883,4 +1879,31 @@ def test_missing_all_values_is_nonconforming_only_after_process_confirmation():
     r['readings']=[]
     assert assess(r)=='天平异常'
     r['checks']['clean']=False
+    assert assess(r)=='过程无效'
+
+
+@pytest.mark.parametrize('change', ['unconfirmed','unverified','unstable','speech_conflict'])
+def test_reading_evidence_failure_is_nonconforming_after_process_passes(change):
+    b={'rules':[{'nominal':str(n),'lower':str(n*.999),'upper':str(n*1.001)} for n in (100,20,2)],
+       'weight_group':'test','division':'0.1','dual':False}
+    r=make_record(b)
+    if change=='unconfirmed':r['readings'][-1]['confirmed']=False
+    if change=='unverified':r['readings'][-1]['evidence_confirmed']=False
+    if change=='unstable':r.update(stability_policy='circle_absent_v1')
+    if change=='speech_conflict':r['readings'][-1]['speech_evidence']={'status':'conflict'}
+    assert assess(r)=='天平异常'
+    r['checks']['level']=False
+    assert assess(r)=='过程无效'
+
+
+def test_screenshot_partial_unconfirmed_two_gram_readings_are_nonconforming():
+    b={'rules':[{'nominal':str(n),'lower':str(n*.999),'upper':str(n*1.001)} for n in (100,20,2)],
+       'weight_group':'test','division':'0.1','dual':True}
+    r=make_record(b)
+    r['range_frame']={'timestamp':0}
+    r['readings'].pop()
+    for row in r['readings'][-2:]:row.update(confirmed=False,evidence_confirmed=False)
+    assert assess(r)=='天平异常'
+    assert all(not row['confirmed'] for row in r['readings'][-2:])
+    r['checks']['internal']='否'
     assert assess(r)=='过程无效'

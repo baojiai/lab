@@ -64,18 +64,18 @@ def assess(record):
     expected = expected_slots(record['balance'])
     actual={(x['rule_index'], x['repeat']) for x in rows}
     if not actual<=expected or len(actual)!=len(rows):
-        return '过程无效'
+        return '天平异常'
     abnormal = False
     for row in rows:
         rule = record['balance']['rules'][row['rule_index']]
-        if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):return '过程无效'
+        if row.get('speech_evidence',{}).get('status')=='conflict' and not row.get('speech_reviewed'):return '天平异常'
         if record.get('stability_policy') in ('circle_absent_v1','unit_visible_v1') and row.get('stability_evidence',{}).get('status') not in ('verified','manual_frame'):
-            return '过程无效'
+            return '天平异常'
         if not row.get('confirmed') or not row.get('evidence_confirmed'):
-            return '过程无效'
+            return '天平异常'
         val = grams(row['value'], row['unit'])
         if val == 0:
-            return '过程无效'
+            return '天平异常'
         abnormal |= not (Decimal(rule['lower']) <= val <= Decimal(rule['upper']))
     # 过程检查通过且已确认超限时，识别缺项不掩盖不合格结果。
     if abnormal:
