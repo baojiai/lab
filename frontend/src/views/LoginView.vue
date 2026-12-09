@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted } from 'vue';
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../services/api.js';
 import { state } from '../services/state.js';
@@ -22,6 +22,7 @@ onMounted(async () => {
     mobileUrl.value = '';
   }
 });
+onBeforeUnmount(() => clearTimeout(copyTimer));
 async function copyMobile() {
   if (!mobileUrl.value) return;
   let copiedOk = false;
