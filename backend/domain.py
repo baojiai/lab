@@ -62,7 +62,8 @@ def assess(record):
         return '过程无效'
     rows = record['readings']
     expected = expected_slots(record['balance'])
-    if {(x['rule_index'], x['repeat']) for x in rows} != expected or len(rows) != len(expected):
+    actual={(x['rule_index'], x['repeat']) for x in rows}
+    if not actual<=expected or len(actual)!=len(rows):
         return '过程无效'
     abnormal = False
     for row in rows:
@@ -76,7 +77,10 @@ def assess(record):
         if val == 0:
             return '过程无效'
         abnormal |= not (Decimal(rule['lower']) <= val <= Decimal(rule['upper']))
-    return '天平异常' if abnormal else '校验有效'
+    # 过程检查通过且已确认超限时，识别缺项不掩盖不合格结果。
+    if abnormal:
+        return '天平异常'
+    return '校验有效' if actual==expected else '过程无效'
 
 def assessment_issues(record):
     """解释证据完整性，不修改读数或结论。"""
